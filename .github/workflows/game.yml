@@ -1,62 +1,36 @@
-name: Temporal game with real Ollama
+name: Standalone game compatibility
 on:
   workflow_dispatch:
   push:
     paths:
       - 'game-client/**'
+      - 'protocol/**'
+      - 'git-support/**'
       - '.github/workflows/game.yml'
 permissions:
   contents: read
 jobs:
-  course:
+  client:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          repository: chartjs333/nginx-qa
-          ref: e23e090e38b9db7762732b3fec9bca88794a23e2
-          path: upstream
+          repository: chartjs333/nginx-qa-temporal-game
+          ref: 94e5fec78d482cf6dce2bd71cef176b4258b5346
+          path: standalone
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 25
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Build Java and prepare original game
+      - name: Test the separately built game against this Runtime
         run: |
           java Build.java
-          python -m pip install -q -r upstream/requirements.txt
-          echo '127.0.0.1 llm' | sudo tee -a /etc/hosts
-      - name: Check browser client and unauthenticated author rejection
-        run: |
-          PYTHONPATH="$PWD/upstream" python -u game-client/temporal_adapter.py serve "$RUNNER_TEMP/UI" --port 19087 &
-          pid=$!
-          trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
-          curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9081/game -o /dev/null
-          curl -fsS http://127.0.0.1:9081/local-runtime/status | jq -e '.mode=="llm"'
-          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:9081/local-runtime/author)" = 401
-          kill -TERM "$pid"
-          wait "$pid" || test "$?" = 143
-          if curl -sSf http://127.0.0.1:19087/healthz 2>/dev/null; then exit 1; fi
-          trap - EXIT
-      - name: Start local model
-        run: |
-          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
-          curl --retry-all-errors --retry 60 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:11434/api/version
-          docker exec ollama ollama pull llama3.2:3b > /dev/null 2>pull.log || { tail -c 1024 pull.log; exit 1; }
-          curl -fsS http://127.0.0.1:11434/api/tags > models.json
-      - name: Run nine stages, restart and author correction
-        run: PYTHONPATH="$PWD/upstream" python -u game-client/temporal_adapter.py course "$RUNNER_TEMP/qualification"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: model-receipts
-          path: |
-            evidence.json
-            models.json
+          export RUNTIME_HOME="$PWD"
+          cd standalone
+          java Build.java test
+          bash tests/integration.sh

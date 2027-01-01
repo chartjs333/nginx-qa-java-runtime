@@ -57,6 +57,20 @@ public final class GameBridge {
                 && card.is("execution_authorized",true) && !card.containsKey("effective_scope"),409,"NOT_AUTHORIZED");
         return card;
     }
+    /** A rejected build must release the single active project slot. Only settle
+     * our own recorded STOP, including after a restart between the two calls. */
+    private void settleDecline(String sid,String failed) throws Exception {
+        String coordinator="2860";
+        Obj card=claim(coordinator,sid), task=card.child("assignment");
+        check(card.is("assignment_kind","coordinator") && task.is("reason_code","STOP")
+                && task.is("failed_assignment_id",failed),409,"UNRELATED_RECOVERY");
+        Obj response=json(PROJECT+"/agents/"+coordinator+"/whoami",coordinator,
+                obj("assignment_id",task.str("assignment_id"),"action","BLOCK_EXTERNAL",
+                        "idempotency_key","decline-"+sid,"parameters",obj("reason_code","BUILDER_DECLINED",
+                                "operator_action","Inspect the rejected synthetic scenario before retrying")));
+        check(response.is("status","RECOVERY_COMPLETED"),409,"UNSETTLED_DECLINE");
+        throw new Fault(409,"BUILDER_DECLINED");
+    }
     private Obj run(Obj request) throws Exception {
         String op=request.str("op");
         if (op.equals("submit")) return twin.publishAndSubmit("evolution",home.resolve("tasks.git"),
@@ -67,10 +81,13 @@ public final class GameBridge {
         if (op.equals("verify")) return twin.verify(binding,request.child("marker"),request.child("report"));
         Obj sprint=json(PROJECT+"/sprints/"+sid,"operator",null);
         check(sprint.child("identity").is("commit",binding.str("source_commit")),409,"SOURCE_CHANGED");
+        Path decline=home.resolve("decline-"+sid);
         if (op.equals("next")) {
             if (sprint.is("status","completed")) return obj("role","done");
             for (Obj a:sprint.rows("assignments")) if (a.is("status","active"))
                 for (var role:PHONES.entrySet()) if (a.is("phone",role.getValue())) return obj("role",role.getKey());
+            if (sprint.is("status","active") && Files.isRegularFile(decline,LinkOption.NOFOLLOW_LINKS))
+                settleDecline(sid,Files.readString(decline));
             throw new Fault(409,"SPRINT_BLOCKED");
         }
         String role=request.str("role"), phone=PHONES.get(role);
@@ -99,7 +116,18 @@ public final class GameBridge {
         String decision=request.str("decision");
         Obj body=obj("assignment_id",aid);
         if (build) {
-            check(decision.equals("APPROVE"),409,"BUILDER_DECLINED");
+            if (decision.equals("REJECT")) {
+                check(request.is("candidate",sha(send(route+"/input-bundle",phone,null))),409,"INPUT_CHANGED");
+                String head=a.str("initial_head_commit");
+                Files.writeString(decline,aid,StandardOpenOption.CREATE,StandardOpenOption.TRUNCATE_EXISTING,
+                        StandardOpenOption.WRITE,StandardOpenOption.SYNC,LinkOption.NOFOLLOW_LINKS);
+                Obj response=json(PROJECT+"/agents/"+phone+"/whoami",phone,body.with("status","STOP",
+                        "from_commit",head,"git_commit",head,"git_branch",card.child("workspace").str("assigned_branch"),
+                        "result","Synthetic builder declined the scenario"));
+                check(response.is("status","RECOVERY_PENDING"),409,"DECLINE_FAILED");
+                settleDecline(sid,aid);
+            }
+            check(decision.equals("APPROVE"),409,"INVALID_DECISION");
             try (Git git=new Git()) {
                 byte[] input=send(route+"/input-bundle",phone,null);
                 check(request.is("candidate",sha(input)),409,"INPUT_CHANGED");
