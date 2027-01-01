@@ -45,7 +45,7 @@ record Cutover(Path source, Intake intake) {
         }
     }
     private void resume(Obj state,Obj archive) throws Exception {
-        // No transition is replayed. Outstanding reviews retain their original identities.
+        // Replay settled decisions first. Pending reviews retain their original identities.
         check(archive.num("graph_revision")==1 && archive.rows("graph_revisions").size()==1
                 && archive.rows("processes").stream().allMatch(p->Set.of("STOPPED","FAILED").contains(p.str("state")))
                 && archive.rows("port_leases").stream().allMatch(p->p.is("status","released")),

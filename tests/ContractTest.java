@@ -573,6 +573,29 @@ public class ContractTest {
         ok(active.child("attempt").is("phase","failed"));
         System.out.println("PASS conflict boundaries, scheduler epoch, stale worker fence and placement budget");
     }
+    static void transitionJournal() throws Exception {
+        Obj token=obj("result_key","result-1","status","consumed","consumed_by_occurrence_id","inspect-1");
+        Obj tokens=obj("token-1",token);
+        Obj journal=obj("disposition","accepted","transition_token_ids",List.of("token-1"),
+                "state","NEXT_ASSIGNMENT_ENQUEUED","target_occurrence_ids",List.of("inspect-1"));
+        LegacyTransitions.validateAccepted(tokens,"result-1",journal);
+        fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-2",journal));
+        for (List<?> ids:List.of(List.of(),List.of("unknown"),List.of(1),List.of("token-1","token-1")))
+            fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-1",journal.copy().with("transition_token_ids",ids)));
+        for (List<?> targets:List.of(List.of(),List.of("inspect-2"),List.of("inspect-1","inspect-2")))
+            fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-1",journal.copy().with("target_occurrence_ids",targets)));
+        Obj committed=journal.copy().with("state","TRANSITION_COMMITTED","target_occurrence_ids",List.of());
+        fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-1",committed));
+        token.remove("consumed_by_occurrence_id");
+        for (String status:List.of("available","terminal")) {
+            token.put("status",status);
+            LegacyTransitions.validateAccepted(tokens,"result-1",committed);
+            fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-1",journal));
+            fails(409,()->LegacyTransitions.validateAccepted(tokens,"result-1",
+                    committed.copy().with("target_occurrence_ids",List.of("inspect-1"))));
+        }
+        System.out.println("PASS legacy journal state, result, token and exact successor occurrence");
+    }
     void migration() throws Exception {
         Path pack=Files.createDirectories(tmp.resolve("package"));
         Obj local=config.copy();
@@ -745,6 +768,7 @@ public class ContractTest {
             if (System.getenv("QA_TEST_RESOLVER")!=null) { t.modelConflict(); return; }
             t.gitConflict();
             t.course();
+            transitionJournal();
             t.migration();
             t.sequence();
             t.parallel();

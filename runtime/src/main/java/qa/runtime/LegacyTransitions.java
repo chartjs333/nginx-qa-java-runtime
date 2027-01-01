@@ -48,6 +48,21 @@ record LegacyTransitions(Workflow flow,Obj archive,Obj state) {
         source.with("status","reviews_pending","result_key",key);
         flow.reviewers(receipt);
     }
+    static void validateAccepted(Obj tokens,String key,Obj journal) {
+        List<Object> ids=journal.list("transition_token_ids");
+        require(journal.is("disposition","accepted") && ids.size()==1 && ids.getFirst() instanceof String
+                && tokens.containsKey(ids.getFirst()));
+        Obj token=tokens.child((String)ids.getFirst());
+        require(token.is("result_key",key));
+        List<Object> targets=journal.list("target_occurrence_ids");
+        if (token.is("status","consumed")) {
+            require(journal.is("state","NEXT_ASSIGNMENT_ENQUEUED")
+                    && targets.equals(List.of(token.str("consumed_by_occurrence_id"))));
+        } else {
+            require((token.is("status","available") || token.is("status","terminal"))
+                    && journal.is("state","TRANSITION_COMMITTED") && targets.isEmpty());
+        }
+    }
     int replay() throws Exception {
         Obj sprint=flow.s();
         boolean routed=sprint.is("coordinated_rework",true);
@@ -83,13 +98,7 @@ record LegacyTransitions(Workflow flow,Obj archive,Obj state) {
             Obj receipt=flow.receipts().child(key), journal=single(archive,"transition_journal","result_key",key);
             require(journal.is("assignment_id",receipt.str("assignment_id")) && journal.is("result_commit",receipt.str("result_commit")));
             if (receipt.is("approved",true)) {
-                require(journal.is("disposition","accepted") && journal.list("transition_token_ids").size()==1);
-                Obj token=sprint.child("tokens").child((String)journal.list("transition_token_ids").getFirst());
-                require(token.is("result_key",key));
-                if (token.is("status","consumed")) {
-                    require(journal.is("state","NEXT_ASSIGNMENT_ENQUEUED")
-                            && journal.list("target_occurrence_ids").equals(List.of(token.str("consumed_by_occurrence_id"))));
-                } else require(journal.is("state","TRANSITION_COMMITTED") && journal.list("target_occurrence_ids").isEmpty());
+                validateAccepted(sprint.child("tokens"),key,journal);
             } else {
                 require(journal.is("disposition","reworked") && flow.peers(key).stream().anyMatch(t->t.is("decision","REJECT")));
                 Obj work=single(archive,"reworks","rework_id",journal.str("rework_id"));
