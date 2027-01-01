@@ -35,7 +35,7 @@ jobs:
           echo '127.0.0.1 llm' | sudo tee -a /etc/hosts
       - name: Check browser client and unauthenticated author rejection
         run: |
-          PYTHONPATH="$PWD/upstream" python -u game-client/temporal_adapter.py serve "$RUNNER_TEMP/UI" &
+          PYTHONPATH="$PWD/upstream" python -u game-client/temporal_adapter.py serve "$RUNNER_TEMP/UI" --port 19087 &
           pid=$!
           trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
           curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9081/game -o /dev/null
@@ -43,6 +43,7 @@ jobs:
           test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:9081/local-runtime/author)" = 401
           kill -TERM "$pid"
           wait "$pid" || test "$?" = 143
+          if curl -sSf http://127.0.0.1:19087/healthz 2>/dev/null; then exit 1; fi
           trap - EXIT
       - name: Start local model
         run: |

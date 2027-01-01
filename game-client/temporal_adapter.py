@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import signal
+import secrets
 import threading
 import time
 from urllib.request import urlopen
@@ -55,12 +57,16 @@ class GameHost:
         self.server = self.bridge = None
 
     def start(self):
-        self.server = subprocess.Popen(self.runtime + ["serve", str(self.config), str(self.state / "java/data")])
+        nonce = secrets.token_hex(24)
+        self.server = subprocess.Popen(self.runtime + ["serve", str(self.config), str(self.state / "java/data")],
+                                       env=dict(os.environ, QA_STARTUP_ID=nonce))
         for _ in range(100):
             require(self.server.poll() is None, "RUNTIME_START_FAILED")
             try:
                 with urlopen(f"http://127.0.0.1:{self.port}/healthz", timeout=3) as response:
-                    if json.load(response)["ready"]:
+                    health = json.load(response)
+                    require(health.get("startup_id") == nonce, "RUNTIME_PORT_IN_USE")
+                    if health["ready"]:
                         break
             except OSError:
                 time.sleep(.1)
@@ -239,6 +245,10 @@ if __name__ == "__main__":
     local.make_private_dir(args.state.resolve())
     lock = (args.state.resolve() / "game-host.lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    def terminate(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, terminate)
     host = GameHost(args.state.resolve(),args.port)
     try:
         host.start()

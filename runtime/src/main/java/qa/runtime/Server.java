@@ -132,7 +132,7 @@ public final class Server implements AutoCloseable {
             throw new Fault(404,"UNKNOWN_CLUSTER_ACTION");
         }
         if (!post && (path.equals("/healthz") || path.equals("/internal/v3/ready")))
-            return obj("ready",true,"virtual_thread",Thread.currentThread().isVirtual());
+            return health();
         if (path.equals("/api/v1/agents/whoami")) return agents.start();
         if (post && path.equals(DISCOVER)) return agents.discover(body);
         if (post && path.startsWith(DELIVERY)) return agents.settle(path.substring(DELIVERY.length()),body);
@@ -250,6 +250,12 @@ public final class Server implements AutoCloseable {
                             "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement")).toList());
         }
         throw new Fault(404,"ROUTE_NOT_FOUND");
+    }
+    private Obj health() {
+        Obj result=obj("ready",true,"virtual_thread",Thread.currentThread().isVirtual());
+        String startup=System.getenv("QA_STARTUP_ID");
+        if (startup!=null && startup.matches("[0-9a-f]{48}")) result.put("startup_id",startup);
+        return result;
     }
     private Obj publish(Workflow w,Obj body) throws Exception {
         body.only("result_key","expected_head");
