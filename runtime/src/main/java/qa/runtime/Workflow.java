@@ -131,7 +131,7 @@ record Workflow(Authority.Tx tx, Obj s) {
     List<Obj> peers(String key) {
         return assignments().records().stream().filter(t->t.is("kind","review") && t.is("result_key",key)).toList();
     }
-    private Obj review(Obj a,Obj b) throws Exception {
+    Obj review(Obj a,Obj b) throws Exception {
         b.only("assignment_id","status","feedback","scope_context");
         String key=a.str("result_key"), decision=b.str("status");
         boolean reject=decision.equals("REJECT");

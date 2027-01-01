@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cutover.yml'
       - 'runtime/src/main/java/qa/runtime/Cutover.java'
       - 'runtime/src/main/java/qa/runtime/ImportRecovery.java'
+      - 'runtime/src/main/java/qa/runtime/LegacyTransitions.java'
 permissions:
   contents: read
 jobs:
@@ -40,7 +41,7 @@ jobs:
           import json, subprocess
           java = ["java", "-jar", str(Path("../build/runtime.jar").resolve())]
           from nginx_qa.managed_continuity import ManagedContinuityRuntime
-          for mode in ("fresh", "progress", "pending", "one-review"):
+          for mode in ("fresh", "progress", "pending", "one-review", "rework"):
               changed = mode != "fresh"
               fixture = ActualLegacyCutoverTests()
               fixture.setUp()
@@ -49,14 +50,15 @@ jobs:
                   before = importer.store.runtime_state(fixture.project_id, sprint)
                   work = Path(before["workspaces"][0]["expected_root"])
                   continuity = ManagedContinuityRuntime(importer)
-                  if mode in ("pending", "one-review"):
+                  if mode in ("pending", "one-review", "rework"):
                       continuity.drain_outbox("9002",sprint)
                   if changed:
                       (work/"progress.txt").write_text("preserve progress")
                       fixture.git("add","progress.txt",cwd=work)
                       fixture.git("-c","user.name=QA","-c","user.email=qa@localhost","commit","-m","progress",cwd=work)
                   head = fixture.git("rev-parse","HEAD",cwd=work)
-                  if mode in ("pending", "one-review"):
+                  if mode in ("pending", "one-review", "rework"):
+                      fixture.git("push",str(fixture.remote),"HEAD:refs/heads/agent/managed-build",cwd=work)
                       assignment = before["assignments"][0]
                       def submit(phone, payload):
                           return continuity.submit_if_managed("9002", phone, json.dumps(payload).encode()).response
@@ -67,6 +69,9 @@ jobs:
                       if mode == "one-review":
                           peer = current["review_assignments"][0]
                           assert submit(peer["reviewer_phone"],dict(assignment_id=peer["assignment_id"],status="APPROVE"))["status"] == "REVIEW_ACCEPTED"
+                      if mode == "rework":
+                          peer = current["review_assignments"][0]
+                          assert submit(peer["reviewer_phone"],dict(assignment_id=peer["assignment_id"],status="REJECT",feedback="revise"))["status"] == "REWORK_ENQUEUED"
                   package = fixture.base/"package"
                   export_legacy(importer.store.database_path, package, {}, **APPROVAL)
                   private = fixture.base/"java"
@@ -80,7 +85,10 @@ jobs:
                   aid = before["assignments"][0]["assignment_id"]
                   assignment = active["assignments"][aid]
                   assert "delivery" not in assignment
-                  if mode in ("pending", "one-review"):
+                  if mode == "rework":
+                      assert assignment["status"]=="rejected"
+                      assert sum(a["status"]=="active" and a.get("rework_cycle")==1 for a in active["assignments"].values())==1
+                  elif mode in ("pending", "one-review"):
                       assert assignment["status"] == "reviews_pending"
                       assert assignment["staged"]["head"] == head
                       peers = [a for a in active["assignments"].values() if a["kind"] == "review"]

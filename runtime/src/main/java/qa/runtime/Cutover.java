@@ -21,7 +21,7 @@ record Cutover(Path source, Intake intake) {
             return raw;
         }
     }
-    private static Set<String> keys(Obj object,String collection,String key) {
+    static Set<String> keys(Obj object,String collection,String key) {
         Set<String> ids=new HashSet<>();
         for (Obj item:object.rows(collection)) require(ids.add(item.str(key)));
         return ids;
@@ -47,10 +47,10 @@ record Cutover(Path source, Intake intake) {
     private void resume(Obj state,Obj archive) throws Exception {
         // No transition is replayed. Outstanding reviews retain their original identities.
         check(archive.num("graph_revision")==1 && archive.rows("graph_revisions").size()==1
-                && archive.child("workflow").list("transition_tokens").isEmpty() && archive.get("scope_control")==null
+                && archive.get("scope_control")==null
                 && archive.list("processes").isEmpty() && archive.list("port_leases").isEmpty()
                 && state.list("native_attempts").isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
-        for (String field:List.of("reworks","integrations","repairs",
+        for (String field:List.of("integrations","repairs",
                 "coordinator_contexts","recovery_records","blocker_observations"))
             check(archive.list(field).isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
         Obj identity=archive.child("identity");
@@ -60,14 +60,25 @@ record Cutover(Path source, Intake intake) {
                 && activation.is("definition_sha256",digest(activation.child("definition"))));
         Obj response=activateFrozen(archive,state,activation.child("definition"));
         require(response.is("sprint_id",sid));
-        Obj active=intake.sprint(sid).child("assignments");
-        require(active.keySet().equals(keys(state,"assignments","assignment_id"))
-                && active.keySet().equals(new HashSet<>(state.list("active_assignment_ids")))
-                && active.keySet().equals(new HashSet<>(archive.list("active_assignment_ids"))));
-        int pending=0, decisions=0;
+        Workflow flow=new Workflow(intake.tx(),intake.sprint(sid));
+        Obj active=flow.assignments();
+        int decisions=new LegacyTransitions(flow,archive,state).replay(), pending=flow.receipts().size();
+        Set<String> all=new HashSet<>(), live=new HashSet<>();
+        for (Obj task:active.records()) if (task.is("kind","assignment")) {
+            all.add(task.str("assignment_id"));
+            if (task.is("status","active")) live.add(task.str("assignment_id"));
+        }
+        require(all.equals(keys(state,"assignments","assignment_id"))
+                && live.equals(new HashSet<>(state.list("active_assignment_ids")))
+                && live.equals(new HashSet<>(archive.list("active_assignment_ids"))));
         for (Obj a:state.rows("assignments")) {
             String id=a.str("assignment_id");
             Obj current=active.child(id);
+            if (!live.contains(id)) {
+                require(a.is("status","completed") && a.is("migration_state","historical")
+                        && Set.of("rejected","completed").contains(current.str("status")));
+                continue;
+            }
             boolean reviewing=a.is("status","reviews_pending");
             require((reviewing || a.is("status","active")) && a.is("migration_state","awaiting_job")
                     && a.is("node_id",current.str("node_id")) && a.is("occurrence_id",current.str("occurrence_id"))
