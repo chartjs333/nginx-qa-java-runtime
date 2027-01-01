@@ -182,6 +182,7 @@ public final class Server implements AutoCloseable {
                 check(cluster==null || cluster.owns(tx,b.task()),409,"PLACEMENT_FENCED");
                 return new NativePool(policy.config().child("pool"),tx).operate(b,p[3]);
             }
+            if (post && p.length==3 && p[2].equals("handoff-failed")) return b.workflow().handoff(b.task(),body);
             if (post && p.length==3 && p[2].equals("amend-scope")) return agents.amend(b,body);
             if (post && p.length==3 && p[2].equals("result-bundle")) {
                 check(!b.task().containsKey("attempt"),409,"NATIVE_COLLECT_REQUIRED");
@@ -224,6 +225,7 @@ public final class Server implements AutoCloseable {
                 check(gate.is("kind","integration"),409,"INTEGRATION_REQUIRED");
                 if (!post && p[4].equals("bundle")) return tx.read(gate.str("artifact"));
                 if (post && p[4].equals("verify")) {
+                    check(!VerificationJobs.configured(policy,s,gate),409,"AUTOMATIC_VERIFICATION_REQUIRED");
                     w.verifyIntegration(gate,body.only("commit","artifact","evidence_sha256"));
                     return obj("status","REVIEWS_PENDING");
                 }

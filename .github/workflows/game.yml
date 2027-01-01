@@ -33,6 +33,17 @@ jobs:
           java Build.java
           python -m pip install -q -r upstream/requirements.txt
           echo '127.0.0.1 llm' | sudo tee -a /etc/hosts
+      - name: Check browser client and unauthenticated author rejection
+        run: |
+          PYTHONPATH="$PWD/upstream" python -u game-client/temporal_adapter.py serve "$RUNNER_TEMP/UI" &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+          curl --retry 25 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9081/game -o /dev/null
+          curl -fsS http://127.0.0.1:9081/local-runtime/status | jq -e '.mode=="llm"'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:9081/local-runtime/author)" = 401
+          kill -TERM "$pid"
+          wait "$pid" || test "$?" = 143
+          trap - EXIT
       - name: Start local model
         run: |
           docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5

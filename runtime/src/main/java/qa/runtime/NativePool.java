@@ -122,7 +122,7 @@ record NativePool(Obj cfg,Authority.Tx tx) {
         Obj reply=request(command);
         check(reply.is("generation",gen) && reply.is("project",b.sprint().str("project_id"))
                 && reply.is("sprint",b.workflow().sid()) && reply.is("assignment",b.id())
-                && reply.is("artifact",a.str("artifact")) && reply.is("git_head",a.str("source_commit"))
+                && reply.is("artifact",a.str("artifact")) && reply.is("git_head",a.str("initial_head_commit"))
                 && reply.is("job",job.str("job")),409,"NATIVE_RECEIPT_MISMATCH");
         check(!TERMINAL.contains(attempt.str("phase")) || attempt.is("phase",reply.str("phase")),409,"NATIVE_PHASE_CONFLICT");
         attempt.with("phase",reply.str("phase"),"snapshot",reply);

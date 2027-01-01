@@ -102,7 +102,7 @@ record Intake(Policy policy, Authority.Tx tx) {
             check(Policy.canonical(policy.repo(r.str("repository_id")).str("address")).equals(r.str("remote")),409,"REMOTE_CHANGED");
             tx.read(r.str("artifact"));
             Obj s=obj("project_id",policy.project(),"sprint_id",sid,"identity",ident,"remote",r.str("remote"),
-                    "graph",r.child("graph"),"entries",r.child("entries"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
+                    "coordinated_rework",policy.config().is("coordinated_rework",true),"graph",r.child("graph"),"entries",r.child("entries"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
                     "tokens",obj(),"receipts",obj(),"events",new ArrayList<>(),"blockers",new ArrayList<>());
             sprints().put(sid,s);
             new Workflow(tx,s).start();

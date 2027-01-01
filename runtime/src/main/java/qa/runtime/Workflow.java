@@ -73,6 +73,9 @@ record Workflow(Authority.Tx tx, Obj s) {
         }
     }
     Obj submit(Obj a,Obj body) throws Exception {
+        return submit(a,body,null);
+    }
+    Obj submit(Obj a,Obj body,Intake intake) throws Exception {
         String fingerprint=digest(body);
         if (a.containsKey("response")) {
             check(a.is("fingerprint",fingerprint),409,a.is("kind","review")?"REVIEW_CONFLICT":"RESULT_CONFLICT");
@@ -84,7 +87,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         Obj response=switch (a.str("kind")) {
             case "assignment" -> result(a,body);
             case "review" -> review(a,body);
-            case "coordinator" -> recover(a,body);
+            case "coordinator" -> recover(a,body,intake);
             default -> throw new Fault(409,"UNSUPPORTED_ASSIGNMENT");
         };
         a.with("fingerprint",fingerprint,"response",response.copy());
@@ -150,6 +153,8 @@ record Workflow(Authority.Tx tx, Obj s) {
                 block("INTEGRATION_REJECTED",source.str("node_id"),source.list("tokens"));
             } else if (source.num("rework_cycle")>=execution().num("max_rework_cycles")) {
                 block("REWORK_LIMIT_EXCEEDED",source.str("node_id"),List.of());
+            } else if (s.is("coordinated_rework",true)) {
+                coordinator(source,"REVIEW_REJECTED");
             } else {
                 create(source.str("node_id"),List.of(),receipt.str("result_commit"),receipt.str("artifact"),source,b.str("feedback"));
             }
@@ -162,7 +167,7 @@ record Workflow(Authority.Tx tx, Obj s) {
             } else transition(source,receipt);
         }
         return a.select("assignment_id","source_assignment_id","result_key","decision").with("deduplicated",false,
-                "status",reject?"REWORK_ENQUEUED":"REVIEW_ACCEPTED");
+                "status",source.is("status","suspended")?"RECOVERY_PENDING":reject?"REWORK_ENQUEUED":"REVIEW_ACCEPTED");
     }
     private void transition(Obj a,Obj r) throws Exception {
         String id=a.str("node_id"), target=node(id).child("transitions").str(r.str("outcome"));
@@ -253,17 +258,34 @@ record Workflow(Authority.Tx tx, Obj s) {
         reviewers(r);
         event("INTEGRATION_VERIFIED",id);
     }
-    private void coordinator(Obj a,String reason) {
+    Obj handoff(Obj a,Obj request) {
+        request.only("result_key");
+        String key=request.str("result_key");
+        check(s.is("status","active") && a.is("kind","assignment") && a.is("status","active")
+                && !a.containsKey("attempt") && !a.containsKey("staged") && a.containsKey("delivery")
+                && a.list("source_result_keys").equals(List.of(key)) && receipts().containsKey(key)
+                && receipts().child(key).is("result_commit",a.str("initial_head_commit")),409,"HANDOFF_CONFLICT");
+        Obj delivery=a.child("delivery");
+        check(delivery.is("status","nacked") || (delivery.is("status","leased") && delivery.num("expires")<=tx.now),
+                409,"HANDOFF_STILL_OWNED");
+        a.remove("cap");
+        return coordinator(a,"HANDOFF_DELIVERY_FAILED").select("assignment_id","reason_code");
+    }
+    private Obj coordinator(Obj a,String reason) {
         String node=graph().child("coordinator").str("node_id");
         Obj actor=node(node).child("agent");
-        String id=stable("context",sid(),a.str("assignment_id"),reason);
+        String id=stable("context",sid(),a.str("assignment_id"),reason,Integer.toString(s.list("events").size()));
         a.put("status","suspended");
         assignments().put(id,obj("kind","coordinator","assignment_id",id,"phone",actor.str("phone"),"node_id",node,
                 "status","active","coordinator_id",actor.str("id"),"reason_code",reason,
                 "failed_assignment_id",a.str("assignment_id"),"source_commit",a.str("source_commit"),"failed_node",a.str("node_id")));
+        Obj context=assignments().child(id);
+        if (reason.equals("REVIEW_REJECTED")) context.put("rejected_result_key",a.str("result_key"));
+        if (reason.equals("HANDOFF_DELIVERY_FAILED")) context.put("result_key",a.list("source_result_keys").getFirst());
         event("COORDINATOR_REQUIRED",id);
+        return context;
     }
-    private Obj recover(Obj a,Obj b) {
+    private Obj recover(Obj a,Obj b,Intake intake) throws Exception {
         b.only("assignment_id","idempotency_key","action","parameters","scope_context");
         String action=b.str("action"), key=b.str("idempotency_key");
         valid(key.length()<=200);
@@ -275,12 +297,35 @@ record Workflow(Authority.Tx tx, Obj s) {
             p.only("reason_code","operator_action");
             p.str("operator_action");
             block(p.str("reason_code"),old.str("node_id"),List.of());
-        } else if (action.equals("CONTINUE_NODE")) {
+        } else if (action.equals("RETRY_HANDOFF")) {
+            p.only("result_key");
+            check(a.is("reason_code","HANDOFF_DELIVERY_FAILED") && a.is("result_key",p.str("result_key"))
+                    && old.list("source_result_keys").equals(List.of(p.str("result_key"))),409,"HANDOFF_CONFLICT");
+            old.remove("delivery");
+            old.remove("scope_ack");
+            old.put("status","active");
+            event("HANDOFF_REQUEUED",old.str("assignment_id"));
+        } else if (action.equals("ROUTE_REWORK")) {
+            p.only("rejected_result_key","feedback");
+            String rejected=p.str("rejected_result_key");
+            check(a.is("reason_code","REVIEW_REJECTED") && a.is("rejected_result_key",rejected)
+                    && old.is("result_key",rejected) && old.num("rework_cycle")<execution().num("max_rework_cycles")
+                    && peers(rejected).stream().anyMatch(t->t.is("decision","REJECT")),409,"REWORK_CONFLICT");
+            Obj r=receipts().child(rejected);
+            create(old.str("node_id"),List.of(),r.str("result_commit"),r.str("artifact"),old,p.str("feedback"));
+        } else if (action.equals("CONTINUE_NODE") || action.equals("APPLY_REPAIR")) {
+            check(Set.of("STOP","NEED_DECISION").contains(a.str("reason_code")),409,"RECOVERY_CONFLICT");
+            if (action.equals("APPLY_REPAIR")) {
+                check(intake!=null && intake.policy().config().is("coordinator_repairs",true),403,"COORDINATOR_REPAIR_DISABLED");
+                p.only("request");
+                new GraphRepair(intake,s).apply(p.child("request"));
+                p=old.select("node_id","source_commit");
+            }
             p.only("node_id","source_commit");
             check(old.is("node_id",p.str("node_id")) && old.is("source_commit",p.str("source_commit"))
                     && old.num("rework_cycle")<execution().num("max_rework_cycles"),409,"RECOVERY_CONFLICT");
             old.put("result_key","recovery-"+digest(b));
-            create(old.str("node_id"),List.of(),old.str("source_commit"),old.str("artifact"),old,a.str("reason_code"));
+            create(old.str("node_id"),List.of(),old.str("initial_head_commit"),old.str("artifact"),old,a.str("reason_code"));
         } else throw new Fault(409,"V3_COORDINATOR_RECOVERY_REQUIRED");
         String rid=stable("recovery",sid(),a.str("coordinator_id"),key,digest(b));
         event("RECOVERY_COMPLETED",rid);

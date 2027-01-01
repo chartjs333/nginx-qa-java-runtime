@@ -159,7 +159,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         Obj assignment=a.select("assignment_id","source_assignment_id","node_id","occurrence_id","workspace_id","status",
                 "source_commit","initial_head_commit","agent_id","graph_revision","migration_state","rework_cycle","feedback",
                 "result_key","result_commit","reviewer_id","reviewer_phone","reviewer_index","decision","coordinator_id",
-                "reason_code","failed_assignment_id","failed_node","source_result_keys");
+                "reason_code","failed_assignment_id","failed_node","source_result_keys","rejected_result_key");
         Obj reply=obj("managed",true,"project_id",policy.project(),"sprint_id",b.workflow.sid(),"assignment",assignment,
                 "assignment_kind",a.str("kind"),"identity_kind",a.str("kind"),"assignment_mode","sequential",
                 "execution_authorized",b.authorized(),"delivery_acknowledged",b.acked());
@@ -231,7 +231,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         } else valid(!body.containsKey("scope_context"));
         check(!encode(body).contains(secret),400,"CREDENTIAL_IN_RESULT");
         Git.screen(encode(body));
-        return b.workflow.submit(b.task,body);
+        return b.workflow.submit(b.task,body,new Intake(policy,tx));
     }
     Obj amend(Binding b,Obj body) {
         body.only("profile","tasks","expected_revision");

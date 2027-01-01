@@ -155,12 +155,55 @@ class GameHost:
             for role in local.PHONES.keys() - {"coordinator"}:
                 require(sum(x["binding"]["role"] == role and x["receipt"]["decision"] == "APPROVE"
                             for x in evidence["decisions"]) >= 10,"MISSING_MODEL_RECEIPTS")
+            decisions = evidence["decisions"]
+            require(len({row["binding"]["assignment_sha256"] for row in decisions}) == len(decisions),
+                    "DUPLICATE_ASSIGNMENT")
+            require(all(len(row["receipt"][field]) == 64 for row in decisions
+                        for field in ("request_sha256", "response_sha256")), "INVALID_RECEIPT")
             evidence["complete"] = True
+            print("Verified", len(decisions), "assignment decisions and an author response. Actual unchanged.", flush=True)
         finally:
             save()
 
+    def application(self):
+        import asyncio
+        from fastapi import Request
+        from nginx_qa.temporal_twin import TwinError
+        from nginx_qa.temporal_twin_http import request_body
+        app = local.create_app(self.game.store, self.policy, self.game)
+        lock = threading.Lock()
+        self.error = None
+
+        @app.get("/local-runtime/status")
+        async def status():
+            active = self.engine.active_review
+            return dict(mode="llm", models=self.engine.models, independent_model_provenance=False,
+                        last_error=self.error, last_transport_failure=self.engine.last_transport_failure,
+                        active_model_role=active[0] if active else None,
+                        model_call_seconds=int(time.monotonic()-active[1]) if active else None)
+
+        @app.post("/local-runtime/author")
+        async def author(request: Request):
+            actor, _ = self.policy().authenticate(request.headers.get("authorization"), TWIN, {"player"})
+            body = await request_body(request)
+
+            def perform():
+                if not lock.acquire(blocking=False):
+                    raise TwinError("LOCAL_AUTHOR_BUSY", 409)
+                try:
+                    return local.author_correction(self, actor, body)
+                except local.LocalError as exc:
+                    raise TwinError(str(exc), 409) from None
+                finally:
+                    lock.release()
+
+            return await asyncio.to_thread(perform)
+
+        return app
+
     def serve(self):
         import uvicorn
+        app = self.application()
         stop = threading.Event()
         def worker():
             while not stop.wait(2):
@@ -168,13 +211,16 @@ class GameHost:
                     if row["status"] in ("pending","submitted"):
                         try:
                             self.process(row["id"])
+                            self.error = None
                         except Exception as exc:
-                            print("Pending scenario", type(exc).__name__, flush=True)
+                            code = str(exc) if isinstance(exc, (RuntimeError, local.LocalError)) else ""
+                            self.error = code if code.isascii() and code.replace("_", "").isalnum() and len(code)<80 else "SCENARIO_PENDING"
+                            print("Pending scenario", self.error, flush=True)
                         break
         thread = threading.Thread(target=worker)
         thread.start()
         try:
-            uvicorn.run(local.create_app(self.game.store,self.policy,self.game),
+            uvicorn.run(app,
                         host="127.0.0.1",port=9081,access_log=False)
         finally:
             stop.set()
@@ -189,6 +235,10 @@ if __name__ == "__main__":
     parser.add_argument("--output",type=Path,default=Path("evidence.json"))
     args = parser.parse_args()
     os.umask(0o077)
+    import fcntl
+    local.make_private_dir(args.state.resolve())
+    lock = (args.state.resolve() / "game-host.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     host = GameHost(args.state.resolve(),args.port)
     try:
         host.start()

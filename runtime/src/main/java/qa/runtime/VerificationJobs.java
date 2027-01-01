@@ -8,6 +8,14 @@ import qa.git.Git;
  * Snapshot under lock, verify independently, then compare with the live gate. */
 record VerificationJobs(Authority authority,Obj rules) {
     record Job(String sid,String id,String epoch,String commit,String artifact,Obj files,byte[] input) {}
+    static boolean configured(Policy policy,Obj sprint,Obj gate) {
+        if (!policy.config().containsKey("verification_jobs")) return false;
+        Obj rules=policy.config().child("verification_jobs");
+        if (!rules.containsKey(gate.str("node_id"))) return false;
+        Obj rule=rules.child(gate.str("node_id"));
+        return rule.is("repository_id",sprint.child("identity").str("repository_id"))
+                && rule.is("source_commit",sprint.child("identity").str("commit"));
+    }
     static Obj evaluate(Job job) throws Exception {
         Obj checked=obj();
         check(!job.files.isEmpty() && job.files.size()<=64,400,"INVALID_VERIFICATION_POLICY");

@@ -156,7 +156,7 @@ public class ContractTest {
     }
     void course() throws Exception {
         String tg=random();
-        config.with("telegram_sha256",hash(tg),"telegram",obj("chat_id",111,"user_id",222,"repositories",List.of("evolution")));
+        config.with("coordinated_rework",true,"telegram_sha256",hash(tg),"telegram",obj("chat_id",111,"user_id",222,"repositories",List.of("evolution")));
         boot(true);
         var page=http("/",null,null);
         ok(page.statusCode()==200 && new String(page.body(),UTF_8).contains("Runtime V3") &&
@@ -273,7 +273,24 @@ public class ContractTest {
         call(400,submitPath(a),reviewA,reject);
         call(200,submitPath(a),reviewA,reject.with("feedback","correct and retry"));
         call(409,submitPath(b),reviewB,obj("assignment_id",aid(b),"status","APPROVE"));
+        Obj routing=claim(coordinator);
+        Obj retry=obj("assignment_id",aid(routing),"action","ROUTE_REWORK","idempotency_key","route",
+                "parameters",obj("rejected_result_key",outcome.str("result_key"),"feedback","correct and retry"));
+        call(409,submitPath(routing),coordinator,retry.copy().with("parameters",obj("rejected_result_key","wrong","feedback","retry")));
+        call(200,submitPath(routing),coordinator,retry);
+        Obj lost=call(200,DISCOVER,builder,query);
+        String incident=root+"assignments/"+aid(lost)+"/handoff-failed";
+        Obj target=outcome.select("result_key");
+        call(409,incident,operator,target);
+        call(200,DELIVERY+"nack",builder,receipt(lost));
+        call(200,incident,operator,target);
+        call(404,DISCOVER,builder,query);
+        Obj handoff=claim(coordinator);
+        call(200,submitPath(handoff),coordinator,obj("assignment_id",aid(handoff),"action","RETRY_HANDOFF",
+                "idempotency_key","redelivery","parameters",target));
+        call(409,DELIVERY+"ack",builder,receipt(lost));
         Obj rework=claim(builder);
+        ok(aid(rework).equals(aid(lost)));
         ok(!aid(rework).equals(aid(c)) && rework.child("assignment").is("initial_head_commit",head));
         String improved=candidate(head,null,"fixed");
         Obj second=stage(rework,improved);
@@ -325,6 +342,7 @@ public class ContractTest {
         Obj parameters=obj("source_commit",base,"node_id","build");
         Obj recovery=obj("assignment_id",aid(coord),"idempotency_key","try-2","action","CONTINUE_NODE","parameters",parameters);
         call(409,submitPath(coord),cap(coord,null),recovery.copy().with("parameters",parameters.copy().with("source_commit","unknown")));
+        call(403,submitPath(coord),cap(coord,null),recovery.copy().with("action","APPLY_REPAIR","parameters",obj()));
         call(200,submitPath(coord),cap(coord,null),recovery);
         Obj fresh=claim(launcher);
         ok(!aid(builderCard).equals(aid(fresh)));
