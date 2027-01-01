@@ -1,0 +1,237 @@
+package qa.runtime;
+
+import java.util.*;
+import static qa.protocol.Json.*;
+import com.sun.net.httpserver.*;
+import java.io.*;
+import java.net.*;
+import java.nio.file.*;
+import java.util.concurrent.*;
+import static qa.runtime.AgentProtocol.*;
+
+/** No task or credential in diagnostic messages. No legacy fallback for an unknown role/project. */
+public final class Server implements AutoCloseable {
+    private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
+    private final Semaphore requests=new Semaphore(64), uploads=new Semaphore(3);
+    private final HttpServer http;
+    private final Authority authority;
+    private final Policy policy;
+
+    Server(Policy policy,Authority authority,int port) throws IOException {
+        this.policy=policy; this.authority=authority;
+        http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),128);
+        http.setExecutor(executor);
+        http.createContext("/",this::handle);
+        http.start();
+    }
+    int port() { return http.getAddress().getPort(); }
+    public void close() { http.stop(1); executor.close(); }
+    private static String header(HttpExchange x,String name) {
+        var values=x.getRequestHeaders().get(name);
+        if (values==null) return "";
+        check(values.size()==1,400,"DUPLICATE_HEADER");
+        return values.getFirst();
+    }
+    private static void send(HttpExchange x,int status,Object value) throws IOException {
+        boolean binary=value instanceof byte[];
+        byte[] data=binary?(byte[])value:bytes(value);
+        var h=x.getResponseHeaders();
+        h.set("Content-Type",binary?"application/octet-stream":"application/json; charset=utf-8");
+        h.set("X-Content-Type-Options","nosniff");
+        h.set("Cache-Control","no-store");
+        h.set("Content-Security-Policy","default-src 'none'");
+        x.sendResponseHeaders(status,data.length);
+        x.getResponseBody().write(data);
+    }
+    private void handle(HttpExchange x) throws IOException {
+        boolean admitted=requests.tryAcquire(), upload=false;
+        try {
+            check(admitted,429,"BUSY");
+            String path=x.getRequestURI().getRawPath(), method=x.getRequestMethod();
+            check(path.matches("/[a-zA-Z0-9_./-]+") && !path.contains("//") && !path.contains("..")
+                    && x.getRequestURI().getRawQuery()==null,400,"INVALID_ROUTE");
+            boolean post=method.equals("POST");
+            check(post || method.equals("GET"),405,"METHOD_NOT_ALLOWED");
+            String auth=header(x,"Authorization"), bearer=auth.startsWith("Bearer ")?auth.substring(7):"";
+            String role=header(x,"X-Nginx-QA-Scope-Token");
+            boolean binary=post && (path.endsWith("/result-bundle") || path.endsWith("/resolve-bundle"));
+            if (binary) {
+                policy.authorize("operator",bearer);
+                upload=uploads.tryAcquire();
+                check(upload,429,"UPLOAD_BUSY");
+            }
+            int max=binary?Authority.BUNDLE_LIMIT:1048576;
+            byte[] raw=x.getRequestBody().readNBytes(max+1);
+            check(raw.length<=max,413,"BODY_TOO_LARGE");
+            if (!post) check(raw.length==0,400,"GET_BODY_REJECTED");
+            if (!binary && raw.length>0) check(header(x,"Content-Type").split(";")[0].equalsIgnoreCase("application/json"),415,"JSON_REQUIRED");
+            Obj body=raw.length==0 || binary?obj():object(parse(raw));
+            check(bearer.isEmpty() || !encode(body).contains(bearer),400,"CREDENTIAL_IN_REQUEST");
+            Object response=authority.run(tx->route(tx,path,post,bearer,role,body,raw));
+            int code=post && path.endsWith("/pending-sprints") && object(response).is("deduplicated",false)?201:200;
+            send(x,code,response);
+        } catch (Fault f) {
+            send(x,f.status,obj("detail",obj("error",f.getMessage())));
+        } catch (Exception e) {
+            System.err.println("Request failed ["+e.getClass().getSimpleName()+"]");
+            if (x.getResponseCode()<0) send(x,503,obj("detail",obj("error","MANAGED_RUNTIME_UNAVAILABLE")));
+        } finally {
+            if (upload) uploads.release();
+            if (admitted) requests.release();
+            x.close();
+        }
+    }
+    private Object route(Authority.Tx tx,String path,boolean post,String bearer,String token,Obj body,byte[] raw) throws Exception {
+        Intake intake=new Intake(policy,tx);
+        AgentProtocol agents=new AgentProtocol(policy,tx,token);
+        if (!post && (path.equals("/healthz") || path.equals("/internal/v3/ready")))
+            return obj("ready",true,"virtual_thread",Thread.currentThread().isVirtual());
+        if (path.equals("/api/v1/agents/whoami")) return agents.start();
+        if (post && path.equals(DISCOVER)) return agents.discover(body);
+        if (post && path.startsWith(DELIVERY)) return agents.settle(path.substring(DELIVERY.length()),body);
+        String prefix="/api/v1/projects/"+policy.project()+"/";
+        check(path.startsWith(prefix),404,"PROJECT_NOT_FOUND");
+        String suffix=path.substring(prefix.length());
+        String[] p=suffix.split("/",-1);
+        if (post && suffix.equals("game/start")) {
+            policy.authorize("game",bearer);
+            body.only("repository_id","scenario","source_commit");
+            String scenario=body.str("scenario");
+            check(scenario.matches("[0-9a-f]{64}") && policy.repo(body.str("repository_id")).is("game",true),403,"GAME_SCOPE_REQUIRED");
+            Obj r=intake.stage(obj("repository_id",body.str("repository_id"),"ref","refs/heads/twin-evolution/"+scenario,
+                    "manifest_path","orchestration/sprint.json","idempotency_key","twin-"+scenario));
+            check(r.is("source_commit",body.str("source_commit")),409,"NATIVE_SOURCE_MISMATCH");
+            Obj response=intake.activate(r.str("id"));
+            return obj("project",policy.project(),"sprint",response.str("sprint_id"),"intake",r.str("id"),"source_commit",r.str("source_commit"));
+        }
+        if (post && suffix.matches("agents/[0-9]{4}/whoami")) return agents.submit(p[1],body);
+        if (suffix.startsWith("assignments/") && p.length>=3) {
+            var b=agents.find(p[1]);
+            if (!post && p.length==3 && p[2].equals("effective-scope")) return agents.scope(b,null);
+            if (post && suffix.endsWith("/effective-scope/ack") && p.length==4) return agents.scope(b,body);
+            if (!post && p.length==3 && p[2].equals("input-bundle")) {
+                agents.authorize(b);
+                check(b.authorized() && b.task().containsKey("artifact"),403,"EXECUTION_NOT_AUTHORIZED");
+                return tx.read(b.task().str("artifact"));
+            }
+            policy.authorize("operator",bearer);
+            if (post && p.length==3 && p[2].equals("amend-scope")) return agents.amend(b,body);
+            if (post && p.length==3 && p[2].equals("result-bundle")) {
+                check(b.authorized(),409,"EXECUTION_NOT_AUTHORIZED");
+                return b.workflow().stage(b.task(),raw);
+            }
+        }
+        if (p.length>=3 && p[0].equals("sprints")) {
+            Obj s=intake.sprint(p[1]);
+            Workflow w=new Workflow(tx,s);
+            if (!post && p.length==3 && p[2].equals("proof")) {
+                policy.authorize("game",bearer);
+                check(policy.repo(s.child("identity").str("repository_id")).is("game",true),403,"GAME_SCOPE_REQUIRED");
+                return proof(w);
+            }
+            if (post && p.length==3 && p[2].equals("publish")) {
+                policy.authorize("publisher",bearer);
+                return publish(w,body);
+            }
+            if (p.length==5 && p[2].equals("integrations")) {
+                if (post && p[4].equals("resolve-bundle")) {
+                    policy.authorize("operator",bearer);
+                    w.resolve(p[3],raw);
+                    return obj("verification_required",true);
+                }
+                policy.authorize("verifier",bearer);
+                Obj gate=w.assignments().child(p[3]);
+                check(gate.is("kind","integration"),409,"INTEGRATION_REQUIRED");
+                if (!post && p[4].equals("bundle")) return tx.read(gate.str("artifact"));
+                if (post && p[4].equals("verify")) {
+                    w.verifyIntegration(gate,body.only("commit","artifact","evidence_sha256"));
+                    return obj("status","REVIEWS_PENDING");
+                }
+            }
+        }
+        policy.authorize("operator",bearer);
+        if (suffix.equals("pending-sprints")) return post?intake.stage(body):
+                obj("sprints",intake.requests().records().stream().map(intake::view).toList());
+        if (post && Set.of("sprints/start-from-git","agents/import","actors/import").contains(suffix))
+            return intake.activate(intake.stage(body).str("id"));
+        if (p[0].equals("pending-sprints")) {
+            if (!post && p.length==2) return intake.view(intake.request(p[1]));
+            if (post && p.length==3 && p[2].equals("start")) return intake.activate(p[1]);
+        }
+        if (!post && suffix.equals("sprints")) return obj("sprints",intake.sprints().records().stream()
+                .map(s->s.select("sprint_id","project_id","status","identity","blockers")).toList());
+        if (!post && p.length==2 && p[0].equals("sprints")) {
+            Obj s=intake.sprint(p[1]);
+            return s.select("sprint_id","status","identity","blockers","tokens","events","receipts","publications")
+                    .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
+                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback")).toList());
+        }
+        throw new Fault(404,"ROUTE_NOT_FOUND");
+    }
+    private Obj publish(Workflow w,Obj body) throws Exception {
+        body.only("result_key","expected_head");
+        Obj s=w.s(), r=w.receipts().child(body.str("result_key")), a=w.assignments().child(r.str("assignment_id"));
+        check(s.is("status","completed") && r.is("approved",true) && a.is("kind","assignment")
+                && a.get("branch")!=null && s.child("tokens").records().stream().anyMatch(t->t.is("status","terminal")
+                && r.is("result_key",t.str("result_key"))),409,"PUBLICATION_NOT_AUTHORIZED");
+        String expected=body.get("expected_head")==null?"":body.str("expected_head");
+        check(expected.isEmpty() || expected.matches("[0-9a-f]{40}"),400,"INVALID_HEAD");
+        String target=policy.repo(s.child("identity").str("repository_id")).str("publish_path");
+        try (Git git=new Git()) {
+            git.load(w.tx().read(r.str("artifact")),r.str("result_commit"),true);
+            git.publish(Path.of(target),a.str("branch"),expected);
+        }
+        Obj receipt=obj("branch",a.str("branch"),"head",r.str("result_commit"),"status","published");
+        s.putIfAbsent("publications",obj());
+        s.child("publications").put(r.str("result_key"),receipt);
+        return receipt;
+    }
+    private Obj proof(Workflow w) throws Exception {
+        Obj s=w.s();
+        check(s.is("status","completed") && s.child("tokens").size()==1,409,"NATIVE_RESULT_UNVERIFIED");
+        Obj token=s.child("tokens").records().getFirst(), r=w.receipts().child(token.str("result_key"));
+        List<Obj> peers=w.peers(r.str("result_key"));
+        check(token.is("status","terminal") && r.is("approved",true) && r.is("outcome","DONE")
+                && peers.size()==2 && peers.stream().map(a->a.str("phone")).distinct().count()==2
+                && peers.stream().allMatch(a->a.is("decision","APPROVE") && a.is("result_commit",r.str("result_commit"))
+                && a.is("source_assignment_id",r.str("assignment_id"))),409,"NATIVE_REVIEW_QUORUM");
+        String base=s.child("identity").str("commit"), head=r.str("result_commit");
+        Obj repo=policy.repo(s.child("identity").str("repository_id"));
+        Obj files=obj();
+        try (Git git=new Git()) {
+            check(git.load(w.tx().read(r.str("artifact")),base,false).equals(head),409,"NATIVE_SOURCE_MISMATCH");
+            for (Object item:repo.list("proof_files")) {
+                String path=(String)item;
+                byte[] blob=git.blob(head,path);
+                check(blob.length<=65536,413,"PROOF_LIMIT");
+                files.put(path,object(parse(blob)));
+                if (repo.list("proof_inputs").contains(path)) check(object(parse(blob)).equals(object(parse(git.blob(base,path)))),409,"INPUT_CHANGED");
+            }
+        }
+        return obj("source_commit",base,"sprint_id",w.sid(),"commit",head,"bundle",r.str("artifact"),
+                "result_key",r.str("result_key"),"reviewers",peers.stream().map(a->a.str("reviewer_id")).sorted().toList(),"files",files);
+    }
+    public static void main(String[] args) throws Exception {
+        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore CONFIG DATA [FILE]");
+        Obj config=object(parse(Files.readAllBytes(Path.of(args[1]))));
+        Policy policy=new Policy(config);
+        var authority=new Authority(Path.of(args[2]),config,args[0].equals("init"));
+        switch (args[0]) {
+            case "init" -> System.out.println("Authority initialized");
+            case "serve" -> {
+                System.setProperty("sun.net.httpserver.maxReqTime","30");
+                System.setProperty("sun.net.httpserver.maxRspTime","120");
+                Server server=new Server(policy,authority,Math.toIntExact(config.num("port")));
+                Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(server::close));
+                System.out.println("Managed V3 on http://127.0.0.1:"+server.port());
+            }
+            case "backup" -> { try (var out=Files.newOutputStream(Path.of(args[3]),StandardOpenOption.CREATE_NEW)) {
+                authority.run(tx->{ tx.backup(out); return null; });
+            } }
+            case "restore" -> { try (var in=Files.newInputStream(Path.of(args[3]))) {
+                authority.run(tx->{ tx.restore(in); return null; });
+            } }
+            default -> throw new IllegalArgumentException("unknown operation");
+        }
+    }
+}
