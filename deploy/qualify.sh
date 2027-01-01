@@ -48,9 +48,9 @@ api() {
   local pod=$1 role=$2 endpoint=$3 body=$4
   {
     if [ "$role" = operator ]; then
-      printf 'Authorization: Bearer %s\\n' "$(cat "$d/private/credentials/operator.token")"
+      printf 'Authorization: Bearer %s\n' "$(cat "$d/private/credentials/operator.token")"
     else
-      printf 'X-Nginx-QA-Scope-Token: %s\\n' "$(cat "$d/private/credentials/$role.token")"
+      printf 'X-Nginx-QA-Scope-Token: %s\n' "$(cat "$d/private/credentials/$role.token")"
     fi
   } | k exec -i "$pod" -- curl -fsS -H @- -H 'Content-Type: application/json' --data-binary "$body" "http://127.0.0.1:9080/api/v1/$endpoint"
 }
