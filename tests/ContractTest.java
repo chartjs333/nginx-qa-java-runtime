@@ -155,7 +155,26 @@ public class ContractTest {
         call(200,submitPath(review),cap(review,role),b);
     }
     void course() throws Exception {
+        String tg=random();
+        config.with("telegram_sha256",hash(tg),"telegram",obj("chat_id",111,"user_id",222,"repositories",List.of("evolution")));
         boot(true);
+        var page=http("/",null,null);
+        ok(page.statusCode()==200 && new String(page.body(),UTF_8).contains("Runtime V3") &&
+                page.headers().firstValue("Content-Security-Policy").orElse("").contains("frame-ancestors 'none'"));
+        ok(http("/console.js",null,null).statusCode()==200);
+        Obj message=obj("chat",obj("id",111),"from",obj("id",333,"is_bot",false),"text","/sprint evolution "+ref+" "+manifest);
+        Obj update=obj("update_id",1,"message",message);
+        call(403,"/internal/v3/telegram",operator,update);
+        var webhook=HttpRequest.newBuilder(URI.create(origin+"/internal/v3/telegram"))
+                .header("Content-Type","application/json").header("X-Telegram-Bot-Api-Secret-Token",tg);
+        ok(client.send(webhook.POST(HttpRequest.BodyPublishers.ofByteArray(bytes(update))).build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode()==403);
+        message.child("from").put("id",222);
+        var delivery=webhook.POST(HttpRequest.BodyPublishers.ofByteArray(bytes(update))).build();
+        for (boolean replay:List.of(false,true)) {
+            var res=client.send(delivery,HttpResponse.BodyHandlers.ofByteArray());
+            ok(res.statusCode()==200 && object(parse(res.body())).is("deduplicated",replay));
+        }
         ok(call(200,"/healthz",null,null).is("virtual_thread",true));
         call(403,root+"sprints",game,null);
         call(400,root+"pending-sprints",operator,"{\"ref\":1,\"ref\":2}".getBytes(UTF_8));
@@ -231,6 +250,12 @@ public class ContractTest {
         Obj identity=call(200,DISCOVER,builder,query);
         ok(identity.is("execution_authorized",true));
         ok(sha(http(assignment+"/input-bundle",builder,null).body()).equals(c.child("workspace").str("artifact")));
+        Obj file=obj("repository_key",Policy.canonical(address),"commit",base,"path",task);
+        call(403,assignment+"/source-file",reviewA,file);
+        call(403,assignment+"/source-file",builder,file.copy().with("path",manifest));
+        ok(call(200,assignment+"/source-file",builder,file).is("base64",Base64.getEncoder().encodeToString(bytes(marker))));
+        call(403,root+"storage",builder,null);
+        ok(call(200,root+"storage",operator,null).num("used_bytes")>0);
         String head=candidate(base,null,"first");
         call(403,assignment+"/result-bundle",null,bundle);
         call(409,assignment+"/result-bundle",operator,new byte[]{1,2,3});
@@ -374,7 +399,14 @@ public class ContractTest {
         Obj proof=obj("commit",gate.str("result_commit"),"artifact",gate.str("artifact"),"evidence_sha256",hash("fixture-evidence"));
         call(403,path+"/verify",operator,proof);
         call(409,path+"/verify",verifier,proof.copy().with("commit",base));
-        call(200,path+"/verify",verifier,proof);
+        Obj rule=obj("repository_id","evolution","source_commit",base,"files",obj("left",hash("wrong"),"right",hash("hello")));
+        var checks=new VerificationJobs(authority,obj("join",rule));
+        checks.once();
+        call(409,path+"/verify",verifier,proof);
+        call(404,DISCOVER,reviewA,query);
+        rule.child("files").put("left",hash("hello"));
+        checks.once();
+        call(409,path+"/verify",verifier,proof);
         approve(reviewA); approve(reviewB);
         Obj finalCard=claim(last);
         ok(finalCard.child("active_task").is("message","Validate both inputs") && finalCard.child("assignment").num("graph_revision")==2);
@@ -535,7 +567,12 @@ public class ContractTest {
         ok(recovery.run(repeat).is("deduplicated",true));
         retry.put("recovery_idempotency_key","third");
         fails(409,()->recovery.run(repeat));
-        System.out.println("PASS cutover, tamper, fresh delivery, pending quorum, frozen import retry");
+        Path unused=tmp.resolve("imported/bundles/"+hash("unused"));
+        Files.writeString(unused,"unused");
+        ok(dest.run(tx->tx.storage(false)).num("orphan_count")==1 && Files.exists(unused));
+        ok(dest.run(tx->tx.storage(true)).num("deleted")==1 && !Files.exists(unused));
+        ok(Arrays.equals(source,dest.run(tx->tx.read(a.str("artifact")))));
+        System.out.println("PASS cutover, tamper, fresh delivery, pending quorum, frozen import retry and GC");
     }
     void writePackage(Path pack,String projectKey,Obj state,Obj archive) throws Exception {
         state.put("archive_sha256",digest(archive));

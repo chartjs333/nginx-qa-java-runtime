@@ -21,6 +21,20 @@ record Intake(Policy policy, Authority.Tx tx) {
     Obj view(Obj r) {
         return r.select("id","project_id","status","sprint_id","mode","repository_id","ref","manifest_path","source","error","source_commit");
     }
+    Obj telegram(Obj update) throws Exception {
+        Obj cfg=policy.config().child("telegram"), message=update.child("message");
+        check(message.child("chat").num("id")==cfg.num("chat_id") && message.child("from").num("id")==cfg.num("user_id")
+                && message.child("from").is("is_bot",false) && !message.containsKey("sender_chat")
+                && !message.containsKey("forward_origin") && !message.containsKey("forward_date"),403,"CHAT_FORBIDDEN");
+        long id=update.num("update_id");
+        String[] fields=message.str("text").strip().split("\\s+");
+        check(id>=0 && fields.length==4 && fields[0].equals("/sprint") && cfg.list("repositories").contains(fields[1]),
+                400,"EXPECTED_SPRINT_COMMAND");
+        Obj result=stage(obj("repository_id",fields[1],"ref",fields[2],"manifest_path",fields[3],
+                "idempotency_key","telegram-"+digest(List.of(cfg.num("chat_id"),cfg.num("user_id"),id))));
+        if (result.is("deduplicated",false)) request(result.str("id")).put("source","telegram");
+        return result.select("id","deduplicated","status");
+    }
     Obj stage(Obj body) throws Exception {
         body.only("repository_id","ref","manifest_path","idempotency_key");
         String repo=body.str("repository_id"), ref=body.str("ref"), path=body.str("manifest_path"), key=body.str("idempotency_key");

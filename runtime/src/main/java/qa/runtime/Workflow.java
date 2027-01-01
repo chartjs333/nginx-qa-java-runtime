@@ -242,7 +242,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         event("INTEGRATION_VERIFICATION_REQUIRED",id);
     }
     void verifyIntegration(Obj gate,Obj proof) throws Exception {
-        check(gate.is("kind","integration") && gate.is("status","verification_pending")
+        check(!gate.containsKey("failed_policy") && gate.is("kind","integration") && gate.is("status","verification_pending")
                 && gate.is("result_commit",proof.str("commit")) && gate.is("artifact",proof.str("artifact"))
                 && proof.str("evidence_sha256").matches("[0-9a-f]{64}"),409,"VERIFICATION_CONFLICT");
         tx.read(gate.str("artifact"));

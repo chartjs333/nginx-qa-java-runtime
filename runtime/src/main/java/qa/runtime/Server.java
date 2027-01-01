@@ -16,7 +16,7 @@ public final class Server implements AutoCloseable {
     private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore requests=new Semaphore(64), uploads=new Semaphore(3);
     private final HttpServer http;
-    private final Future<?> reconciler, redis;
+    private final Future<?> reconciler, redis, verifier;
     private final Cluster cluster;
     private final Authority authority;
     private final Policy policy;
@@ -28,11 +28,14 @@ public final class Server implements AutoCloseable {
         http.createContext("/",this::handle);
         cluster=policy.config().containsKey("cluster")?new Cluster(policy,authority):null;
         http.start();
+        verifier=policy.config().containsKey("verification_jobs")?
+                executor.submit(new VerificationJobs(authority,policy.config().child("verification_jobs"))::loop):null;
         redis=cluster==null?null:executor.submit(cluster::listen);
         reconciler=cluster!=null?executor.submit(cluster::loop):policy.config().containsKey("pool") ? executor.submit(this::poll) : null;
     }
     int port() { return http.getAddress().getPort(); }
     public void close() {
+        if (verifier!=null) verifier.cancel(true);
         if (redis!=null) redis.cancel(true);
         if (reconciler!=null) reconciler.cancel(true);
         http.stop(1); executor.close();
@@ -68,7 +71,7 @@ public final class Server implements AutoCloseable {
         try {
             check(admitted,429,"BUSY");
             String path=x.getRequestURI().getRawPath(), method=x.getRequestMethod();
-            check(path.matches("/[a-zA-Z0-9_./-]+") && !path.contains("//") && !path.contains("..")
+            check(path.matches("/[a-zA-Z0-9_./-]*") && !path.contains("//") && !path.contains("..")
                     && x.getRequestURI().getRawQuery()==null,400,"INVALID_ROUTE");
             boolean post=method.equals("POST");
             check(post || method.equals("GET"),405,"METHOD_NOT_ALLOWED");
@@ -87,6 +90,18 @@ public final class Server implements AutoCloseable {
             if (!binary && raw.length>0) check(header(x,"Content-Type").split(";")[0].equalsIgnoreCase("application/json"),415,"JSON_REQUIRED");
             Obj body=raw.length==0 || binary?obj():object(parse(raw));
             check(bearer.isEmpty() || !encode(body).contains(bearer),400,"CREDENTIAL_IN_REQUEST");
+            if (!post && (path.equals("/") || path.equals("/console.js"))) {
+                OperatorConsole.send(x,path,policy.project());
+                return;
+            }
+            if (post && path.equals("/internal/v3/telegram")) {
+                String key=header(x,"X-Telegram-Bot-Api-Secret-Token");
+                policy.authorize("telegram",key);
+                check(!encode(body).contains(key),400,"CREDENTIAL_IN_REQUEST");
+                Obj result=authority.run(tx->new Intake(policy,tx).telegram(body));
+                send(x,200,result);
+                return;
+            }
             Object response;
             if (post && path.matches("/api/v1/projects/"+policy.project()+"/sprints/msv1-[a-f0-9]{64}/integrations/[A-Za-z0-9_.-]+/propose")) {
                 policy.authorize("operator",bearer);
@@ -146,6 +161,16 @@ public final class Server implements AutoCloseable {
             if (!post && p.length==3 && p[2].equals("scope-request-context")) return new Scopes(agents,b.sprint()).context(b);
             if (!post && p.length==3 && p[2].equals("effective-scope")) return agents.scope(b,null);
             if (post && suffix.endsWith("/effective-scope/ack") && p.length==4) return agents.scope(b,body);
+            if (post && p.length==3 && p[2].equals("source-file")) {
+                agents.authorize(b);
+                check(b.authorized(),403,"EXECUTION_NOT_AUTHORIZED");
+                Obj s=b.sprint(), source=new Scopes(agents,s).source(b,body);
+                try (Git git=new Git()) {
+                    String head=git.load(tx.read(s.str("artifact")),source.str("commit"),true);
+                    byte[] blob=git.blob(head,source.str("path"));
+                    return source.with("base64",Base64.getEncoder().encodeToString(blob));
+                }
+            }
             if (!post && p.length==3 && p[2].equals("input-bundle")) {
                 agents.authorize(b);
                 check(b.authorized() && b.task().containsKey("artifact"),403,"EXECUTION_NOT_AUTHORIZED");
@@ -205,6 +230,7 @@ public final class Server implements AutoCloseable {
             }
         }
         policy.authorize("operator",bearer);
+        if (!post && suffix.equals("storage")) return tx.storage(false);
         if (suffix.equals("pending-sprints")) return post?intake.stage(body):
                 obj("sprints",intake.requests().records().stream().map(intake::view).toList());
         if (post && Set.of("sprints/start-from-git","agents/import","actors/import").contains(suffix))
@@ -272,12 +298,17 @@ public final class Server implements AutoCloseable {
     }
     public static void main(String[] args) throws Exception {
         if (args.length>0 && args[0].equals("setup")) { Setup.run(args); return; }
-        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore|import CONFIG DATA [FILE]");
+        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore|import|gc CONFIG DATA [FILE|--apply]");
         Obj config=object(parse(Files.readAllBytes(Path.of(args[1]))));
         Policy policy=new Policy(config);
         var authority=new Authority(Path.of(args[2]),config,args[0].equals("init"));
         switch (args[0]) {
             case "init" -> System.out.println("Authority initialized");
+            case "gc" -> {
+                check(args.length==3 || (args.length==4 && args[3].equals("--apply")),400,"INVALID_GC_OPTIONS");
+                Obj report=authority.run(tx->tx.storage(args.length==4));
+                System.out.println(encode(report));
+            }
             case "import" -> {
                 Obj summary=authority.run(tx->new Cutover(Path.of(args[3]),new Intake(policy,tx)).apply());
                 System.out.println(encode(summary));

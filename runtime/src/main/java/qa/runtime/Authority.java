@@ -168,6 +168,25 @@ final class Authority {
             inventory.put(key,(long)bytes.length);
             return key;
         }
+        // Only files absent from the committed inventory can be crash leftovers.
+        // PostgreSQL blob inserts share the transaction and roll back automatically.
+        Obj storage(boolean sweep) throws IOException {
+            Obj inventory=state.child("artifacts");
+            long used=inventory.values().stream().mapToLong(v->((Number)v).longValue()).sum();
+            long orphanBytes=0, orphans=0, deleted=0;
+            if (c==null) try (var entries=Files.newDirectoryStream(home.resolve("bundles"))) {
+                for (Path file:entries) {
+                    String name=file.getFileName().toString();
+                    if (!name.matches("[0-9a-f]{64}|\\.writing-[0-9]+\\.tmp")
+                            || inventory.containsKey(name) || !Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) continue;
+                    orphanBytes+=Files.size(file);
+                    orphans++;
+                    if (sweep) { Files.delete(file); deleted++; }
+                }
+            }
+            return obj("backend",c==null?"local":"postgres","artifacts",inventory.size(),"used_bytes",used,
+                    "quota_bytes",quota,"orphan_count",orphans,"orphan_bytes",orphanBytes,"deleted",deleted);
+        }
         void backup(OutputStream dest) throws Exception {
             var out=new DataOutputStream(dest);
             byte[] document=pack(state);
