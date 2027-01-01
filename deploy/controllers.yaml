@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: managed-java
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: managed-java
+  template:
+    metadata:
+      labels:
+        app: managed-java
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: runtime
+        image: managed-java:local
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          readOnlyRootFilesystem: true
+        env:
+        - name: QA_NODE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: QA_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: managed-db
+              key: password
+        volumeMounts:
+        - {name: config, mountPath: /etc/qa, readOnly: true}
+        - {name: work, mountPath: /var/lib/qa}
+        - {name: tmp, mountPath: /tmp}
+        readinessProbe:
+          exec:
+            command: [curl, -fsS, 'http://127.0.0.1:9080/internal/v3/ready']
+          periodSeconds: 3
+          timeoutSeconds: 5
+        resources:
+          requests: {cpu: 100m, memory: 256Mi}
+          limits: {cpu: '2', memory: 1Gi}
+      volumes:
+      - name: config
+        secret:
+          secretName: managed-config
+      - name: work
+        emptyDir: {}
+      - name: tmp
+        emptyDir:
+          sizeLimit: 1Gi

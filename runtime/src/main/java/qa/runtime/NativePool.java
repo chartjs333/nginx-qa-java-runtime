@@ -68,7 +68,7 @@ record NativePool(Obj cfg,Authority.Tx tx) {
     }
     /** Each poll commits one phase at a time. After a lost launch response
      * query the pool for the same generation before deciding what to do. */
-    static void reconcile(Policy policy,Authority authority) throws Exception {
+    static void reconcile(Policy policy,Authority authority,Cluster cluster) throws Exception {
         Obj pool=policy.config().child("pool");
         List<String> due=authority.run(tx->{
             List<String> ids=new ArrayList<>();
@@ -84,7 +84,7 @@ record NativePool(Obj cfg,Authority.Tx tx) {
             authority.run(tx->{
                 Binding b=new AgentProtocol(policy,tx,"").find(id);
                 Obj a=b.task();
-                if (!b.authorized() || a.containsKey("staged")) return null;
+                if ((cluster!=null && !cluster.owns(tx,a)) || !b.authorized() || a.containsKey("staged")) return null;
                 var poolClient=new NativePool(pool,tx);
                 if (!a.containsKey("attempt")) return poolClient.operate(b,"prepare");
                 String phase=a.child("attempt").str("phase");

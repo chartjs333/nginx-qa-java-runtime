@@ -193,10 +193,11 @@ final class Authority {
             check(in.read()==-1,400,"BACKUP_TRAILING_DATA");
             state.clear();
             state.putAll(old);
+            state.remove("cluster");
             state.put("epoch",UUID.randomUUID().toString());
             for (Obj sprint : state.child("sprints").records()) {
                 for (Obj a : sprint.child("assignments").records()) {
-                    a.remove("cap");
+                    a.remove("placement"); a.remove("cap");
                     if (a.is("status","active")) {
                         if (a.containsKey("attempt")) {
                             check(Set.of("failed","completed","stopped").contains(a.child("attempt").str("phase")),409,"NATIVE_FENCE_REQUIRED");

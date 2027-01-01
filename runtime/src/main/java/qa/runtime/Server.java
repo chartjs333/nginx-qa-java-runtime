@@ -16,7 +16,8 @@ public final class Server implements AutoCloseable {
     private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore requests=new Semaphore(64), uploads=new Semaphore(3);
     private final HttpServer http;
-    private final Future<?> reconciler;
+    private final Future<?> reconciler, redis;
+    private final Cluster cluster;
     private final Authority authority;
     private final Policy policy;
 
@@ -25,11 +26,14 @@ public final class Server implements AutoCloseable {
         http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),128);
         http.setExecutor(executor);
         http.createContext("/",this::handle);
+        cluster=policy.config().containsKey("cluster")?new Cluster(policy,authority):null;
         http.start();
-        reconciler=policy.config().containsKey("pool") ? executor.submit(this::poll) : null;
+        redis=cluster==null?null:executor.submit(cluster::listen);
+        reconciler=cluster!=null?executor.submit(cluster::loop):policy.config().containsKey("pool") ? executor.submit(this::poll) : null;
     }
     int port() { return http.getAddress().getPort(); }
     public void close() {
+        if (redis!=null) redis.cancel(true);
         if (reconciler!=null) reconciler.cancel(true);
         http.stop(1); executor.close();
     }
@@ -37,7 +41,7 @@ public final class Server implements AutoCloseable {
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 Thread.sleep(Duration.ofSeconds(3));
-                NativePool.reconcile(policy,authority);
+                NativePool.reconcile(policy,authority,null);
             } catch (InterruptedException stop) { return; }
             catch (Exception failure) { System.err.println("Native reconcile unavailable"); }
         }
@@ -100,6 +104,13 @@ public final class Server implements AutoCloseable {
     private Object route(Authority.Tx tx,String path,boolean post,String bearer,String token,Obj body,byte[] raw) throws Exception {
         Intake intake=new Intake(policy,tx);
         AgentProtocol agents=new AgentProtocol(policy,tx,token);
+        if (cluster!=null && path.equals("/internal/v3/ready")) check(cluster.live(tx),503,"NODE_UNAVAILABLE");
+        if (cluster!=null && path.startsWith("/internal/v3/cluster")) {
+            policy.authorize("operator",bearer);
+            if (!post && path.equals("/internal/v3/cluster")) return Cluster.state(tx);
+            if (post && path.equals("/internal/v3/cluster/retire")) return cluster.retire(tx,body);
+            throw new Fault(404,"UNKNOWN_CLUSTER_ACTION");
+        }
         if (!post && (path.equals("/healthz") || path.equals("/internal/v3/ready")))
             return obj("ready",true,"virtual_thread",Thread.currentThread().isVirtual());
         if (path.equals("/api/v1/agents/whoami")) return agents.start();
@@ -137,6 +148,7 @@ public final class Server implements AutoCloseable {
             policy.authorize("operator",bearer);
             if (post && p.length==4 && p[2].equals("native")) {
                 check(policy.config().containsKey("pool"),409,"POOL_NOT_CONFIGURED");
+                check(cluster==null || cluster.owns(tx,b.task()),409,"PLACEMENT_FENCED");
                 return new NativePool(policy.config().child("pool"),tx).operate(b,p[3]);
             }
             if (post && p.length==3 && p[2].equals("amend-scope")) return agents.amend(b,body);
@@ -189,7 +201,7 @@ public final class Server implements AutoCloseable {
             Obj s=intake.sprint(p[1]);
             return s.select("sprint_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers","tokens","events","receipts","publications")
                     .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
-                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged")).toList());
+                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement")).toList());
         }
         throw new Fault(404,"ROUTE_NOT_FOUND");
     }

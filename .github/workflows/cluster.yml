@@ -1,0 +1,33 @@
+name: Cluster qualification
+on:
+  workflow_dispatch:
+  push:
+    paths: ['deploy/**', '.github/workflows/cluster.yml', 'runtime/src/main/java/qa/runtime/Cluster.java']
+permissions:
+  contents: read
+jobs:
+  failover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [kind, k3s]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: java Build.java && docker build -t managed-java:local .
+      - if: matrix.profile == 'kind'
+        run: |
+          kind create cluster --name java-ci --wait 120s
+          kind load docker-image managed-java:local --name java-ci
+      - if: matrix.profile == 'k3s'
+        run: |
+          curl -fsSL https://github.com/k3d-io/k3d/releases/download/v5.8.3/k3d-linux-amd64 -o ./k3d
+          chmod +x ./k3d
+          ./k3d cluster create java-ci --wait
+          ./k3d image import managed-java:local -c java-ci
+      - run: bash deploy/qualify.sh
