@@ -133,6 +133,7 @@ public final class Server implements AutoCloseable {
         }
         if (!post && (path.equals("/healthz") || path.equals("/internal/v3/ready")))
             return health();
+        if (!post && path.equals("/api/v1/agents/available")) return agents.available();
         if (path.equals("/api/v1/agents/whoami")) return agents.start();
         if (post && path.equals(DISCOVER)) return agents.discover(body);
         if (post && path.startsWith(DELIVERY)) return agents.settle(path.substring(DELIVERY.length()),body);
@@ -158,6 +159,7 @@ public final class Server implements AutoCloseable {
         if (post && suffix.matches("agents/[0-9]{4}/whoami")) return agents.submit(p[1],body);
         if (suffix.startsWith("assignments/") && p.length>=3) {
             var b=agents.find(p[1]);
+            if (!post && p.length==3 && p[2].equals("scope-notifications")) return agents.notifications(b);
             if (!post && p.length==3 && p[2].equals("scope-request-context")) return new Scopes(agents,b.sprint()).context(b);
             if (!post && p.length==3 && p[2].equals("effective-scope")) return agents.scope(b,null);
             if (post && suffix.endsWith("/effective-scope/ack") && p.length==4) return agents.scope(b,body);

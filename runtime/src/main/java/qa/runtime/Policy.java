@@ -27,7 +27,11 @@ record Policy(Obj config) {
                     unique(credentials,workers.str(id));
                 }
             } else unique(credentials,session.str("token_sha256"));
-            check(session.str("sprint").matches("msv1-[a-f0-9]{64}") && !session.list("phones").isEmpty()
+            check(session.containsKey("sprint")!=session.containsKey("repository_id"),400,"ONE_SESSION_TARGET_REQUIRED");
+            if (session.containsKey("sprint")) check(session.str("sprint").matches("msv1-[a-f0-9]{64}"),400,"INVALID_SESSION");
+            else check(session.containsKey("workers") && config.child("repositories").containsKey(session.str("repository_id"))
+                    && !config.child("repositories").child(session.str("repository_id")).is("game",true),400,"INVALID_WORKER_TARGET");
+            check(!session.list("phones").isEmpty()
                     && config.child("roles").keySet().containsAll(session.list("phones")),400,"INVALID_SESSION");
         }
         for (Obj repo:config.child("repositories").records()) {
@@ -72,7 +76,11 @@ record Policy(Obj config) {
         return cfg.is("token_sha256",digest) || (cfg.containsKey("workers") && cfg.child("workers").containsValue(digest));
     }
     boolean reserved(Obj sprint,String phone) {
-        return config.containsKey("session") && config.child("session").is("sprint",sprint.str("sprint_id"))
+        return config.containsKey("session") && matches(config.child("session"),sprint)
                 && config.child("session").list("phones").contains(phone);
+    }
+    static boolean matches(Obj session,Obj sprint) {
+        return session.is("sprint",sprint.str("sprint_id")) || (session.containsKey("repository_id")
+                && sprint.child("identity").is("repository_id",session.str("repository_id")));
     }
 }

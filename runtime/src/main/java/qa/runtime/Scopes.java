@@ -58,6 +58,8 @@ record Scopes(AgentProtocol protocol,Obj sprint) {
             return old.select("request_id","status").with("deduplicated",true);
         }
         fresh(b,data);
+        if (data.containsKey("dependencies")) valid(data.list("dependencies").size()<=256 &&
+                data.list("dependencies").stream().allMatch(item->item instanceof String value && value.length()<=8192));
         Obj proposal=data.child("proposal").only("instructions","retained_restrictions","node_ids","reviewer_ids");
         valid(proposal.str("instructions").length()<=65536 && !proposal.list("node_ids").isEmpty());
         for (String field:List.of("node_ids","reviewer_ids","retained_restrictions")) {

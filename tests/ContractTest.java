@@ -247,6 +247,9 @@ public class ContractTest {
         call(409,ack,builder,obj("schema_version",1,"scope_context",obj()));
         call(200,ack,builder,obj("schema_version",1,"scope_context",scope.child("scope_context")));
         boot(false);
+        Obj notes=call(200,assignment+"/scope-notifications",builder,null);
+        ok(notes.rows("notifications").stream().anyMatch(n->n.is("acknowledged",true)));
+        ok(notes.rows("notifications").stream().anyMatch(n->n.is("status","approved")));
         Obj identity=call(200,DISCOVER,builder,query);
         ok(identity.is("execution_authorized",true));
         ok(sha(http(assignment+"/input-bundle",builder,null).body()).equals(c.child("workspace").str("artifact")));
@@ -326,6 +329,13 @@ public class ContractTest {
         call(403,"/api/v1/agents/whoami",builder,null);
         ok(call(200,"/api/v1/agents/whoami",launcher,null).is("project_id",project));
         call(409,"/api/v1/agents/whoami","seq."+extra,null);
+        ok(call(200,"/api/v1/agents/available","seq."+extra,null).is("available",false));
+        Obj dynamic=config.copy();
+        dynamic.child("repositories").child("evolution").put("game",false);
+        dynamic.child("session").remove("sprint");
+        dynamic.child("session").put("repository_id","evolution");
+        Policy next=new Policy(dynamic);
+        ok(authority.run(tx->new AgentProtocol(next,tx,launcher).available()).is("available",true));
         Obj pending=call(200,DISCOVER,launcher,query);
         Obj repeated=call(200,DISCOVER,launcher,query);
         ok(receipt(pending).equals(receipt(repeated)));
@@ -349,15 +359,18 @@ public class ContractTest {
         String head=candidate(base,"change","resumed");
         Obj body=stage(fresh,head);
         call(200,submitPath(fresh),cap(fresh,null),body);
-        try (var client=new qa.agent.SequentialClient(URI.create(origin),launcher,project,address)) {
-            Obj card=client.whoami();
+        try (var pool=new qa.agent.ProjectPool(List.of(new qa.agent.SequentialClient(URI.create(origin),"seq."+extra,project,address),
+                new qa.agent.SequentialClient(URI.create(origin),launcher,project,address)))) {
+            Obj card=pool.acquire().orElseThrow();
+            var client=pool.selected();
             client.heartbeat();
             ok(!card.child("sequence").containsKey("capability") && !card.child("delivery").containsKey("receipt"));
             String id=aid(card);
             card.child("agent").put("phone","0000");
             fails(409,()->client.submit(obj("assignment_id",id,"status","APPROVE")));
             ok(client.acknowledge(id).is("execution_authorized",true));
-            client.submit(obj("assignment_id",id,"status","APPROVE"));
+            ok(sha(client.inputBundle(id)).equals(card.child("assignment").str("artifact")));
+            pool.submit(obj("assignment_id",id,"status","APPROVE"));
             fails(409,()->client.submit(obj("assignment_id",id,"status","APPROVE")));
         }
         Obj pendingReview=claim(launcher);
@@ -399,6 +412,14 @@ public class ContractTest {
         Obj patch=obj("expected_revision",1,"repair_source_commit",base,"idempotency_key","change-join",
                 "patch",obj("prompts",obj("join",obj("task-join","Validate both inputs"))));
         call(409,repair,operator,patch.copy().with("patch",obj("profiles",obj("build","forbidden"))));
+        Obj peers=g.child("execution").copy();
+        peers.rows("reviewers").getFirst().put("phone","9999");
+        call(409,repair,operator,patch.copy().with("patch",obj("reviewer_metadata",peers.list("reviewers"))));
+        peers.rows("reviewers").getFirst().with("phone","2891","profile","Check both input reports");
+        Obj route=g.child("coordinator").copy();
+        route.child("routes").put("REVIEW_REJECTED","continuity");
+        patch.child("patch").with("reviewer_metadata",peers.list("reviewers"),"coordinator_routing",route,
+                "checksum_metadata",g.list("files"));
         ok(call(200,repair,operator,patch).num("graph_revision")==2);
         ok(call(200,repair,operator,patch).is("deduplicated",true));
         call(409,repair,operator,patch.copy().with("idempotency_key","other"));

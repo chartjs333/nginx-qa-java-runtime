@@ -12,7 +12,8 @@ record GraphRepair(Intake intake,Obj s) {
         body.only("expected_revision","repair_source_commit","idempotency_key","patch");
         long rev=body.num("expected_revision");
         String head=body.str("repair_source_commit"), key=body.str("idempotency_key");
-        Obj patch=body.child("patch").only("future_nodes","remove_future_node_ids","profiles","prompts");
+        Obj patch=body.child("patch").only("future_nodes","remove_future_node_ids","profiles","prompts",
+                "reviewer_metadata","coordinator_routing","checksum_metadata");
         valid(!patch.isEmpty() && rev>=1 && key.length()<=200);
         Git.screen(encode(body));
         Obj repairs=s.child("repairs");
@@ -62,6 +63,22 @@ record GraphRepair(Intake intake,Obj s) {
         for (Obj n:original.rows("nodes")) if (locked.contains(n.str("id")))
             check(n.equals(nodes.get(n.str("id"))),409,"REPAIR_IMMUTABLE_NODE");
         candidate.put("nodes",new ArrayList<>(nodes.values()));
+        if (patch.containsKey("reviewer_metadata")) {
+            List<Obj> originalPeers=original.child("execution").rows("reviewers"), peers=patch.rows("reviewer_metadata");
+            valid(peers.size()==2);
+            for (int i=0;i<2;i++) {
+                Obj old=originalPeers.get(i), changedPeer=peers.get(i);
+                for (String field:List.of("id","phone","git_branch"))
+                    check(changedPeer.is(field,old.str(field)),409,"REVIEWER_IDENTITY_IMMUTABLE");
+            }
+            candidate.child("execution").put("reviewers",peers);
+        }
+        if (patch.containsKey("coordinator_routing")) {
+            Obj route=patch.child("coordinator_routing").only("node_id","routes");
+            check(route.is("node_id",original.child("coordinator").str("node_id")),409,"COORDINATOR_IMMUTABLE");
+            candidate.put("coordinator",route);
+        }
+        if (patch.containsKey("checksum_metadata")) candidate.put("files",patch.list("checksum_metadata"));
         check(!candidate.equals(original),409,"EMPTY_REPAIR");
         try (var git=new Git()) {
             git.load(intake.tx().read(s.str("artifact")),head,true);

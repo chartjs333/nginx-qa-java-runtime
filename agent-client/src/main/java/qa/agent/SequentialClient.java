@@ -40,6 +40,11 @@ public final class SequentialClient implements AutoCloseable {
         if (safe.containsKey("delivery")) safe.child("delivery").remove("receipt");
         return safe;
     }
+    public boolean available() throws Exception {
+        Obj response=request("/api/v1/agents/available",key,null);
+        check(response.is("project_id",project),409,"PROJECT_MISMATCH");
+        return response.is("available",true);
+    }
     public Obj whoami() throws Exception {
         claim=null;
         Obj prompt=request("/api/v1/agents/whoami",key,null);
@@ -80,6 +85,19 @@ public final class SequentialClient implements AutoCloseable {
         Obj renewed=whoami();
         capability(id);
         return renewed;
+    }
+    public byte[] inputBundle(String id) throws Exception {
+        String token=capability(id);
+        check(claim.is("execution_authorized",true),409,"EXECUTION_NOT_AUTHORIZED");
+        var req=HttpRequest.newBuilder(URI.create(origin+"/api/v1/projects/"+project+"/assignments/"+id+"/input-bundle"))
+                .timeout(Duration.ofSeconds(90)).header("X-Nginx-QA-Scope-Token",token).build();
+        var response=client.send(req,HttpResponse.BodyHandlers.ofInputStream());
+        try (var in=response.body()) {
+            check(response.statusCode()==200,response.statusCode(),"INPUT_BUNDLE_UNAVAILABLE");
+            byte[] data=in.readNBytes(16777217);
+            check(data.length<=16777216 && claim.child("assignment").is("artifact",sha(data)),409,"BUNDLE_MISMATCH");
+            return data;
+        }
     }
     public Obj submit(Obj body) throws Exception {
         String cap=capability(body.str("assignment_id"));

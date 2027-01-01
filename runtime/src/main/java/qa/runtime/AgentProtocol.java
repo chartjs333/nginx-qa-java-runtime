@@ -31,6 +31,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         boolean acked() { return task.containsKey("delivery") && task.child("delivery").is("status","acked"); }
         boolean authorized() { return live() && acked() && (!task.containsKey("scope") || task.containsKey("scope_ack")); }
         Obj actor() {
+            if (task.containsKey("issued_reviewer")) return task.child("issued_reviewer");
             return task.is("kind","review") ? workflow.execution().rows("reviewers").get((int)task.num("reviewer_index")-1)
                     : workflow.node(task.str("node_id")).child("agent");
         }
@@ -67,8 +68,26 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         return host!=null && host.num("expires")>tx.now && host.is("owner",cap.get("launcher"))
                 && host.is("generation",cap.get("host_generation"));
     }
+    private Obj sessionTarget(Obj cfg) {
+        return tx.state.child("sprints").records().stream().filter(s->s.is("status","active") && Policy.matches(cfg,s))
+                .findFirst().orElseThrow(()->new Fault(409,"SESSION_INACTIVE"));
+    }
+    Obj available() {
+        Obj cfg=policy.session(secret);
+        boolean ready=false;
+        for (Binding b:bindings()) {
+            if (!b.live() || !policy.reserved(b.sprint(),b.task.str("phone"))) continue;
+            Obj host=(Obj)b.sprint().get("launcher_lease");
+            if (cfg.containsKey("workers") && host!=null && host.num("expires")>tx.now && !host.is("owner",hash(secret))) continue;
+            Obj delivery=(Obj)b.task.get("delivery");
+            if (delivery!=null && delivery.is("status","nacked") && delivery.num("available")>tx.now) continue;
+            ready=true;
+            break;
+        }
+        return obj("project_id",policy.project(),"available",ready);
+    }
     private Obj hostLease(Obj cfg) {
-        Obj s=new Intake(policy,tx).sprint(cfg.str("sprint"));
+        Obj s=sessionTarget(cfg);
         check(s.is("status","active"),409,"SESSION_INACTIVE");
         Obj current=(Obj)s.get("launcher_lease");
         if (current==null || current.num("expires")<=tx.now) {
@@ -90,7 +109,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
                 "project_id",policy.project(),"lease_seconds",300);
         if (cfg.containsKey("workers")) {
             Obj lease=hostLease(cfg);
-            Obj s=new Intake(policy,tx).sprint(cfg.str("sprint"));
+            Obj s=sessionTarget(cfg);
             start.with("git_address","https://"+s.str("remote")+".git","cluster_lease_seconds",60,
                     "cluster_session",lease.str("generation"));
         }
@@ -157,7 +176,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
     private Obj identity(Binding b) {
         Obj a=b.task, actor=b.actor().select("id","name","phone","profile");
         Obj assignment=a.select("assignment_id","source_assignment_id","node_id","occurrence_id","workspace_id","status",
-                "source_commit","initial_head_commit","agent_id","graph_revision","migration_state","rework_cycle","feedback",
+                "source_commit","initial_head_commit","artifact","agent_id","graph_revision","migration_state","rework_cycle","feedback",
                 "result_key","result_commit","reviewer_id","reviewer_phone","reviewer_index","decision","coordinator_id",
                 "reason_code","failed_assignment_id","failed_node","source_result_keys","rejected_result_key");
         Obj reply=obj("managed",true,"project_id",policy.project(),"sprint_id",b.workflow.sid(),"assignment",assignment,
@@ -247,10 +266,25 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         Obj scope=obj("amendment_id",id,"effective_revision",rev+1,"issued",b.issued(),"effective",effective,
                 "scope_context",ctx,"assignment_id",b.id(),"project_id",policy.project(),
                 "instruction_precedence","effective_scope_supersedes_conflicting_issued_scope");
+        if (b.task.containsKey("scope")) {
+            b.task.putIfAbsent("scope_history",new ArrayList<>());
+            b.task.list("scope_history").add(snapshot(b));
+        }
         b.task.remove("scope_ack");
         b.task.put("scope",scope);
         b.workflow.event("SCOPE_AMENDED",id);
         return snapshot(b);
+    }
+    Obj notifications(Binding b) {
+        authorize(b);
+        check(b.live() && b.acked(),409,"DELIVERY_ACK_REQUIRED");
+        List<Obj> notes=new ArrayList<>();
+        if (b.task.containsKey("scope_history")) for (Obj old:b.task.rows("scope_history"))
+            notes.add(old.select("amendment_id","effective_revision","acknowledged"));
+        if (b.task.containsKey("scope")) notes.add(snapshot(b).select("amendment_id","effective_revision","acknowledged"));
+        if (b.sprint().containsKey("scope_requests")) for (Obj row:b.sprint().child("scope_requests").records())
+            if (row.child("request").is("assignment_id",b.id())) notes.add(row.select("request_id","status"));
+        return obj("assignment_id",b.id(),"notifications",notes);
     }
     private Obj snapshot(Binding b) {
         check(b.task.containsKey("scope"),404,"SCOPE_BINDING_NOT_FOUND");

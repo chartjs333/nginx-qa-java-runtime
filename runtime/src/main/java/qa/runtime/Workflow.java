@@ -123,7 +123,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         for (Obj r:execution().rows("reviewers")) {
             String id=stable("review",receipt.str("result_key"),Integer.toString(++index));
             Obj task=receipt.select("result_key","result_commit","artifact").with("kind","review","assignment_id",id,
-                    "source_assignment_id",receipt.str("assignment_id"),"reviewer_id",r.str("id"),"reviewer_index",index,
+                    "source_assignment_id",receipt.str("assignment_id"),"reviewer_id",r.str("id"),"reviewer_index",index,"issued_reviewer",r.copy(),
                     "phone",r.str("phone"),"reviewer_phone",r.str("phone"),"status","active","decision",null);
             assignments().put(id,task);
         }

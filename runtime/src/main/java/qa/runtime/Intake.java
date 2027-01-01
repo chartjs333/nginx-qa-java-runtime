@@ -184,6 +184,9 @@ record Intake(Policy policy, Authority.Tx tx) {
         String c=coordinator.str("node_id");
         valid(ids.contains(c) && !terminals.contains(c) && coordinator.child("routes").is("STOP",c)
                 && coordinator.child("routes").is("NEED_DECISION",c));
+        for (String reason:coordinator.child("routes").keySet()) {
+            valid(reason.matches("[A-Z][A-Z0-9_-]{0,31}") && ids.contains(coordinator.child("routes").str(reason)));
+        }
         valid(!terminals.isEmpty() && ids.containsAll(targets));
         for (String start:starts(execution)) valid(ids.contains(start) && !terminals.contains(start) && !start.equals(c));
         Set<String> paths=new HashSet<>();
