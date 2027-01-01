@@ -35,4 +35,4 @@ java -cp build/runtime.jar tests/VerifyCourse.java /private/model-receipts.zip
 
 ## Предыдущие установки
 
-Старая интеграция с Python доступна в [версии df9a2f6](https://github.com/chartjs333/nginx-qa-java-runtime/blob/df9a2f69172832062467dc7e2ce61caa76a5bb5b/docs/GAME.md). Новая игра использует собственный каталог. Оставьте старое состояние и ключи отдельно. Импорт прежних сохранений SQLite не реализован.
+Старая интеграция с Python доступна в [версии df9a2f6](https://github.com/chartjs333/nginx-qa-java-runtime/blob/df9a2f69172832062467dc7e2ce61caa76a5bb5b/docs/GAME.md). Новая игра использует собственный каталог. Оставьте старое состояние и ключи отдельно. Старые игровые сохранения SQLite и PostgreSQL переносит [импортёр на Java](https://github.com/chartjs333/nginx-qa-temporal-game#импорт-сохранений). Импорт и сверку выполняйте в репозитории игры. Команда `resume` продолжает выбранный этап с локальной Ollama и новыми проверками Runtime V3.
