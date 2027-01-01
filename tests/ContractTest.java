@@ -252,9 +252,7 @@ public class ContractTest {
         } finally {
             if (t.server!=null) t.server.close();
             t.client.close();
-            try (var paths=Files.walk(t.tmp)) {
-                for (Path path:paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
-            }
+            Git.cleanup(t.tmp);
         }
     }
 }

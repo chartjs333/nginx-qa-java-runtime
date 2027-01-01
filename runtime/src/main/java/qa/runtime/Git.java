@@ -36,9 +36,16 @@ final class Git implements AutoCloseable {
         catch (Exception e) { close(); throw e; }
     }
     @Override public void close() throws IOException {
+        try { cleanup(root); } finally { SLOTS.release(); }
+    }
+    static void cleanup(Path root) throws IOException {
         try (var files=Files.walk(root)) {
-            for (Path p:files.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
-        } finally { SLOTS.release(); }
+            for (Path p:files.sorted(Comparator.reverseOrder()).toList()) {
+                if (System.getProperty("os.name").startsWith("Windows") && Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS))
+                    Files.setAttribute(p,"dos:readonly",false,LinkOption.NOFOLLOW_LINKS);
+                Files.deleteIfExists(p);
+            }
+        }
     }
     private byte[] run(String... args) throws Exception {
         List<String> cmd=new ArrayList<>(List.of("git","-c","core.hooksPath="+root.resolve("disabled"),
