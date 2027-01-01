@@ -60,6 +60,11 @@ record NativePool(Obj cfg,Authority.Tx tx) {
             Path temp=Files.createTempFile(root,".stage-",null);
             try {
                 Files.write(temp,tx.read(key));
+                if (cfg.is("share_group",true)) {
+                    check(Files.getAttribute(root,"unix:gid").equals(Files.getAttribute(temp,"unix:gid")),
+                            409,"ARTIFACT_GROUP_MISMATCH");
+                    Files.setPosixFilePermissions(temp,java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"));
+                }
                 Files.move(temp,target,StandardCopyOption.ATOMIC_MOVE);
             } finally { Files.deleteIfExists(temp); }
         }

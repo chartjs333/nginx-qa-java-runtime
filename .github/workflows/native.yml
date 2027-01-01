@@ -1,0 +1,21 @@
+name: Native isolated job
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - 'tests/native*'
+      - 'runtime/src/main/java/qa/runtime/NativePool.java'
+      - '.github/workflows/native.yml'
+permissions:
+  contents: read
+jobs:
+  supervisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t qa-java:test .
+      - run: bash tests/native.sh
