@@ -41,23 +41,32 @@ jobs:
           import json, subprocess
           java = ["java", "-jar", str(Path("../build/runtime.jar").resolve())]
           from nginx_qa.managed_continuity import ManagedContinuityRuntime
-          for mode in ("fresh", "progress", "pending", "one-review", "rework"):
+          class WithSuccessor(ActualLegacyCutoverTests):
+              @classmethod
+              def manifest_fixture(cls, sha256):
+                  graph=super().manifest_fixture(sha256)
+                  graph["nodes"][0]["transitions"]["DONE"]="inspect"
+                  graph["nodes"].append(dict(id="inspect",agent=dict(id="inspector",name="Inspector",phone="2865"),
+                      workspace=dict(access="read"),transitions=dict(DONE="completed"),
+                      tasks=[dict(task_id="CHECK-1",queue="tester-all",message="Inspect")]))
+                  return graph
+          for mode in ("fresh", "progress", "pending", "one-review", "rework", "successor", "completed"):
               changed = mode != "fresh"
-              fixture = ActualLegacyCutoverTests()
+              fixture = WithSuccessor() if mode=="successor" else ActualLegacyCutoverTests()
               fixture.setUp()
               try:
                   importer, sprint = fixture.activate()
                   before = importer.store.runtime_state(fixture.project_id, sprint)
                   work = Path(before["workspaces"][0]["expected_root"])
                   continuity = ManagedContinuityRuntime(importer)
-                  if mode in ("pending", "one-review", "rework"):
+                  if mode not in ("fresh", "progress"):
                       continuity.drain_outbox("9002",sprint)
                   if changed:
                       (work/"progress.txt").write_text("preserve progress")
                       fixture.git("add","progress.txt",cwd=work)
                       fixture.git("-c","user.name=QA","-c","user.email=qa@localhost","commit","-m","progress",cwd=work)
                   head = fixture.git("rev-parse","HEAD",cwd=work)
-                  if mode in ("pending", "one-review", "rework"):
+                  if mode not in ("fresh", "progress"):
                       fixture.git("push",str(fixture.remote),"HEAD:refs/heads/agent/managed-build",cwd=work)
                       assignment = before["assignments"][0]
                       def submit(phone, payload):
@@ -66,6 +75,9 @@ jobs:
                                                  from_commit=assignment["initial_head_commit"],git_commit=head,
                                                  git_branch="agent/managed-build"))["status"] == "REVIEWS_PENDING"
                       current = importer.store.runtime_state("9002",sprint)
+                      if mode in ("successor","completed"):
+                          for peer in current["review_assignments"]:
+                              assert submit(peer["reviewer_phone"],dict(assignment_id=peer["assignment_id"],status="APPROVE"))["status"] == "REVIEW_ACCEPTED"
                       if mode == "one-review":
                           peer = current["review_assignments"][0]
                           assert submit(peer["reviewer_phone"],dict(assignment_id=peer["assignment_id"],status="APPROVE"))["status"] == "REVIEW_ACCEPTED"
@@ -76,16 +88,25 @@ jobs:
                   export_legacy(importer.store.database_path, package, {}, **APPROVAL)
                   private = fixture.base/"java"
                   subprocess.run(java + ["setup", private, "9002", "main", fixture.manifest["git_address"],
-                                         fixture.remote, "2864,2860,2891,2892"],check=True)
+                                         fixture.remote, "2864,2860,2891,2892,2865"],check=True)
                   cmd = java + ["import",private/"config.json",private/"data",package]
                   for replay in (False, True):
                       assert json.loads(subprocess.check_output(cmd))["replay"] is replay
                   authority = json.loads((private/"data/state").read_bytes())["state"]
                   active = authority["sprints"][sprint]
                   aid = before["assignments"][0]["assignment_id"]
+                  if mode=="completed":
+                      assert active["status"]=="archived" and active["legacy_status"]=="completed"
+                      assert not active["assignments"]
+                      print("PASS completed sprint archived without reactivation")
+                      continue
                   assignment = active["assignments"][aid]
                   assert "delivery" not in assignment
-                  if mode == "rework":
+                  if mode=="successor":
+                      successor, = [a for a in active["assignments"].values() if a["status"]=="active"]
+                      assert successor["node_id"]=="inspect" and successor["initial_head_commit"]==head
+                      assert len(active["tokens"])==1 and next(iter(active["tokens"].values()))["status"]=="consumed"
+                  elif mode == "rework":
                       assert assignment["status"]=="rejected"
                       assert sum(a["status"]=="active" and a.get("rework_cycle")==1 for a in active["assignments"].values())==1
                   elif mode in ("pending", "one-review"):
