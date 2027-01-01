@@ -1,0 +1,66 @@
+package qa.runtime;
+
+import java.util.*;
+import static qa.protocol.Json.*;
+import java.net.URI;
+import java.nio.file.Path;
+
+/** One configured project per service. Repository paths and role hashes come only from the operator. */
+record Policy(Obj config) {
+    Policy {
+        check(config.str("project").matches("[0-9]{4}"),400,"INVALID_PROJECT");
+        Set<String> credentials=new HashSet<>();
+        for (String key:List.of("operator_sha256","publisher_sha256","game_sha256"))
+            if (config.containsKey(key)) unique(credentials,config.str(key));
+        config.str("operator_sha256");
+        for (String phone:config.child("roles").keySet()) {
+            check(phone.matches("[0-9]{4}"),400,"INVALID_ROLE");
+            unique(credentials,config.child("roles").str(phone));
+        }
+        if (config.containsKey("session")) {
+            Obj session=config.child("session");
+            unique(credentials,session.str("token_sha256"));
+            check(session.str("sprint").matches("msv1-[a-f0-9]{64}") && !session.list("phones").isEmpty()
+                    && config.child("roles").keySet().containsAll(session.list("phones")),400,"INVALID_SESSION");
+        }
+        for (Obj repo:config.child("repositories").records()) {
+            canonical(repo.str("address"));
+            check(Path.of(repo.str("path")).isAbsolute(),400,"ABSOLUTE_PATH_REQUIRED");
+        }
+    }
+    private static void unique(Set<String> seen,String key) {
+        check(key.matches("[a-f0-9]{64}") && seen.add(key),400,"INVALID_CREDENTIAL_CONFIG");
+    }
+    String project() { return config.str("project"); }
+    Obj repo(String alias) {
+        check(config.child("repositories").containsKey(alias),404,"REPOSITORY_NOT_FOUND");
+        return config.child("repositories").child(alias);
+    }
+    static String canonical(String address) {
+        try {
+            URI u=URI.create(address);
+            check("https".equals(u.getScheme()) && u.getHost()!=null && u.getRawUserInfo()==null
+                    && u.getQuery()==null && u.getFragment()==null && u.getPort()==-1
+                    && u.getRawPath().matches("/[A-Za-z0-9_./-]+") && u.normalize().equals(u),400,"INVALID_ADDRESS");
+            return u.getHost().toLowerCase(Locale.ROOT)+u.getRawPath().replaceFirst("\\.git/?$","").replaceFirst("/$","");
+        } catch (IllegalArgumentException e) { throw new Fault(400,"INVALID_ADDRESS"); }
+    }
+    String role(String token) {
+        String expected=hash(token);
+        for (String phone:config.child("roles").keySet())
+            if (config.child("roles").is(phone,expected) && token.length()>=32 && !token.startsWith("seq.") && !token.startsWith("v3cap.")) return phone;
+        throw new Fault(403,"SCOPE_CONTROL_FORBIDDEN");
+    }
+    void authorize(String key,String token) {
+        check(token.length()>=32 && config.is(key+"_sha256",hash(token)),403,"FORBIDDEN");
+    }
+    Obj session(String token) {
+        check(token.matches("seq\\.[a-zA-Z0-9_-]{43}") && config.containsKey("session")
+                && config.child("session").is("token_sha256",hash(token)),403,"SEQUENTIAL_LAUNCHER_REQUIRED");
+        return config.child("session");
+    }
+    boolean reserved(Obj sprint,String phone) {
+        return config.containsKey("session") && config.child("session").is("sprint",sprint.str("sprint_id"))
+                && config.child("session").list("phones").contains(phone);
+    }
+}
