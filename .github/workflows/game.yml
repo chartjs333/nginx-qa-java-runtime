@@ -35,8 +35,8 @@ jobs:
           echo '127.0.0.1 llm' | sudo tee -a /etc/hosts
       - name: Start local model
         run: |
-          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m ollama/ollama
-          curl --retry 15 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:11434/api/version
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+          curl --retry-all-errors --retry 60 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:11434/api/version
           docker exec ollama ollama pull llama3.2:3b > /dev/null 2>pull.log || { tail -c 1024 pull.log; exit 1; }
           curl -fsS http://127.0.0.1:11434/api/tags > models.json
       - name: Run nine stages, restart and author correction

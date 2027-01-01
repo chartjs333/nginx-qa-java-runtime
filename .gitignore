@@ -6,3 +6,8 @@ target/
 .idea/
 *.iml
 local/
+
+__pycache__/
+*.pyc
+evidence.json
+models.json
