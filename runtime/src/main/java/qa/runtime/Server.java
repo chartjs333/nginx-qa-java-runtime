@@ -309,7 +309,7 @@ public final class Server implements AutoCloseable {
     }
     public static void main(String[] args) throws Exception {
         if (args.length>0 && args[0].equals("setup")) { Setup.run(args); return; }
-        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore|import|gc CONFIG DATA [FILE|--apply]");
+        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore|import|retry-import|gc CONFIG DATA [FILE|--apply]");
         Obj config=object(parse(Files.readAllBytes(Path.of(args[1]))));
         Policy policy=new Policy(config);
         var authority=new Authority(Path.of(args[2]),config,args[0].equals("init"));
@@ -319,6 +319,12 @@ public final class Server implements AutoCloseable {
                 check(args.length==3 || (args.length==4 && args[3].equals("--apply")),400,"INVALID_GC_OPTIONS");
                 Obj report=authority.run(tx->tx.storage(args.length==4));
                 System.out.println(encode(report));
+            }
+            case "retry-import" -> {
+                check(args.length==5,400,"EXPECTED_SPRINT_AND_REQUEST_FILE");
+                Obj request=object(parse(Files.readAllBytes(Path.of(args[4]))));
+                Obj result=authority.run(tx->new ImportRecovery(new Intake(policy,tx),args[3]).retry(request));
+                System.out.println(encode(result));
             }
             case "import" -> {
                 Obj summary=authority.run(tx->new Cutover(Path.of(args[3]),new Intake(policy,tx)).apply());

@@ -99,4 +99,37 @@ jobs:
                   print("PASS SQLite source, checkpoint, workspace and replay.",mode)
               finally:
                   fixture.tearDown()
+          # Exercise a real pre-activation failure, retaining the upstream attempt and its pinned sources.
+          from nginx_qa.managed_import import ManagedImportError
+          fixture = ActualLegacyCutoverTests()
+          fixture.setUp()
+          try:
+              def fault(point, context):
+                  if point == "after_validate":
+                      raise RuntimeError("intentional prepare failure")
+              importer = fixture.importer(fault_injector=fault)
+              try:
+                  importer.start(fixture.project_id,fixture.request)
+                  raise AssertionError("expected failure")
+              except ManagedImportError:
+                  pass
+              parent = importer.store.lookup(fixture.project_id,fixture.request.idempotency_key)
+              assert parent["status"]=="FAILED"
+              package = fixture.base/"sealed"
+              export_legacy(importer.store.database_path,package,{},**APPROVAL)
+              private = fixture.base/"java"
+              subprocess.run(java + ["setup",private,"9002","main",fixture.manifest["git_address"],
+                              fixture.remote,"2864,2860,2891,2892"],check=True)
+              config, data = private/"config.json",private/"data"
+              subprocess.run(java+["import",config,data,package],check=True)
+              fixture.remote.rename(fixture.base/"offline.git")
+              request = fixture.base/"retry.json"
+              request.write_text(json.dumps(dict(failed_attempt_id=parent["attempt_id"],recovery_idempotency_key="retry")))
+              for replay in (False, True):
+                  result = json.loads(subprocess.check_output(java+["retry-import",config,data,parent["sprint_id"],request]))
+                  assert result["deduplicated"] is replay and result["status"]=="active"
+                  assert result["workspace_source_commit"]==fixture.commit
+              print("PASS failed SQLite activation and offline RETRY_IMPORT")
+          finally:
+              fixture.tearDown()
           PY
