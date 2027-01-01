@@ -39,7 +39,9 @@ jobs:
           from pathlib import Path
           import json, subprocess
           java = ["java", "-jar", str(Path("../build/runtime.jar").resolve())]
-          for changed in (False, True):
+          from nginx_qa.managed_continuity import ManagedContinuityRuntime
+          for mode in ("fresh", "progress", "pending", "one-review"):
+              changed = mode != "fresh"
               fixture = ActualLegacyCutoverTests()
               fixture.setUp()
               try:
@@ -51,6 +53,18 @@ jobs:
                       fixture.git("add","progress.txt",cwd=work)
                       fixture.git("-c","user.name=QA","-c","user.email=qa@localhost","commit","-m","progress",cwd=work)
                   head = fixture.git("rev-parse","HEAD",cwd=work)
+                  if mode in ("pending", "one-review"):
+                      continuity = ManagedContinuityRuntime(importer)
+                      assignment = before["assignments"][0]
+                      def submit(phone, payload):
+                          return continuity.submit_if_managed("9002", phone, json.dumps(payload).encode()).response
+                      assert submit("2864", dict(assignment_id=assignment["assignment_id"],status="DONE",result="confirmed",
+                                                 from_commit=assignment["initial_head_commit"],git_commit=head,
+                                                 git_branch="agent/managed-build"))["status"] == "REVIEWS_PENDING"
+                      current = importer.store.runtime_state("9002",sprint)
+                      if mode == "one-review":
+                          peer = current["review_assignments"][0]
+                          assert submit(peer["reviewer_phone"],dict(assignment_id=peer["assignment_id"],status="APPROVE"))["status"] == "REVIEW_ACCEPTED"
                   package = fixture.base/"package"
                   export_legacy(importer.store.database_path, package, {}, **APPROVAL)
                   private = fixture.base/"java"
@@ -63,9 +77,16 @@ jobs:
                   active = authority["sprints"][sprint]
                   aid = before["assignments"][0]["assignment_id"]
                   assignment = active["assignments"][aid]
-                  assert assignment["initial_head_commit"] == head and "delivery" not in assignment
+                  assert "delivery" not in assignment
+                  if mode in ("pending", "one-review"):
+                      assert assignment["status"] == "reviews_pending"
+                      assert assignment["staged"]["head"] == head
+                      peers = [a for a in active["assignments"].values() if a["kind"] == "review"]
+                      assert len(peers)==2 and sum(a["decision"]=="APPROVE" for a in peers)==int(mode=="one-review")
+                  else:
+                      assert assignment["initial_head_commit"] == head
                   assert assignment["workspace_id"] == before["workspaces"][0]["workspace_id"]
-                  print("PASS SQLite source, checkpoint, workspace and replay. Progress",changed)
+                  print("PASS SQLite source, checkpoint, workspace and replay.",mode)
               finally:
                   fixture.tearDown()
           PY

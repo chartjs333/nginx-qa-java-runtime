@@ -58,11 +58,7 @@ record Cutover(Path source, Intake intake) {
         Obj activation=archive.rows("graph_revisions").getFirst();
         require(activation.is("source","activation") && activation.is("artifact_source_commit",head)
                 && activation.is("definition_sha256",digest(activation.child("definition"))));
-        String ref=activation.child("definition").child("git").str("source_ref");
-        Obj request=identity.select("repository_id","manifest_path").with("ref",ref,"idempotency_key","cutover-"+sid);
-        Obj row=intake.stage(request);
-        require(row.is("source_commit",head) && intake.request(row.str("id")).child("graph").equals(activation.child("definition")));
-        Obj response=intake.activate(row.str("id"));
+        Obj response=activateFrozen(archive,state,activation.child("definition"));
         require(response.is("sprint_id",sid));
         Obj active=intake.sprint(sid).child("assignments");
         require(active.keySet().equals(keys(state,"assignments","assignment_id"))
@@ -97,6 +93,47 @@ record Cutover(Path source, Intake intake) {
         }
         require(archive.list("result_receipts").size()==pending && archive.list("transition_journal").size()==pending
                 && archive.list("review_assignments").size()==2*pending && archive.list("reviews").size()==decisions);
+    }
+    // Build the source directly from reviewed export data. Never fetch a mutable remote branch.
+    private Obj activateFrozen(Obj archive,Obj state,Obj graph) throws Exception {
+        Obj identity=archive.child("identity");
+        String sid=state.str("sprint_id"), head=identity.str("commit"), path=identity.str("manifest_path");
+        String repo=identity.str("repository_id"), remote=Policy.canonical(intake.policy().repo(repo).str("address"));
+        String ref=graph.child("git").str("source_ref"), id="cutover-"+sid;
+        if (archive.containsKey("repository")) require(archive.child("repository").is("repository_id",repo));
+        Obj live=state.rows("workspaces").stream().filter(w->state.list("active_assignment_ids").contains(w.get("assignment_id")))
+                .findFirst().orElseThrow(()->new Fault(409,"NO_LIVE_WORKSPACE"));
+        String artifact;
+        try (Git git=new Git()) {
+            String tip=git.load(intake.tx().read(live.str("artifact")),live.str("head"),true);
+            byte[] source=git.exportAt(head,tip);
+            byte[] raw=git.blob(head,path);
+            require(raw.length<=262144 && identity.is("manifest_sha256",sha(raw)) && object(parse(raw)).equals(graph));
+            intake.validate(git,graph,remote,ref,head);
+            artifact=intake.tx().install(source);
+        }
+        Obj entries=obj();
+        for (String node:Intake.starts(graph.child("execution"))) {
+            Obj first=single(state,"assignments","assignment_id",Workflow.stable("assignment",sid,node,"1"));
+            String base=first.str("initial_head_commit");
+            if (!base.equals(head)) {
+                Obj work=single(graph,"nodes","id",node).child("workspace");
+                Obj spec=(work.containsKey("git")?work:graph).child("git");
+                require(work.is("access","write") && Set.of("resume","require_exact_head").contains(spec.str("existing_branch_policy"))
+                        && (spec.get("expected_branch_head")==null || spec.is("expected_branch_head",base)));
+                Obj workspace=single(state,"workspaces","workspace_id",first.str("workspace_id"));
+                try (Git git=new Git()) {
+                    String tip=git.load(intake.tx().read(workspace.str("artifact")),workspace.str("head"),true);
+                    git.ancestor(head,base);
+                    entries.put(node,obj("head",base,"artifact",intake.tx().install(git.exportAt(base,tip))));
+                }
+            }
+        }
+        Obj row=obj("id",id,"project_id",intake.policy().project(),"repository_id",repo,"ref",ref,
+                "source_commit",head,"manifest_path",path,"status","pending","mode",graph.child("execution").str("mode"),
+                "source","cutover","entries",entries,"artifact",artifact,"identity",identity,"graph",graph,"remote",remote);
+        require(intake.requests().putIfAbsent(id,row)==null);
+        return intake.activate(id);
     }
     static Obj single(Obj table,String name,String field,String id) {
         var rows=table.rows(name).stream().filter(r->r.is(field,id)).toList();

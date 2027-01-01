@@ -235,6 +235,12 @@ public final class Git implements AutoCloseable {
         inspect();
         return result;
     }
+    public byte[] exportAt(String commit,String tip) throws Exception {
+        check(commit.matches("[0-9a-f]{40}") && tip.matches("[0-9a-f]{40}"),400,"INVALID_COMMIT");
+        ancestor(commit,tip);
+        head(commit);
+        return export();
+    }
     public byte[] export() throws Exception {
         Path out=root.resolve("verified.bundle");
         run("bundle","create",out.toString(),"HEAD");
