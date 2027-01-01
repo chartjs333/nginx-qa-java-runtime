@@ -8,7 +8,7 @@ import static qa.protocol.Json.*;
 /** Trusted game backend only. No player or reviewer credentials cross this boundary.
  * The caller owns the private task repo, recomputation, consent and immutable game history. */
 public final class TwinClient implements AutoCloseable {
-    private final HttpClient transport=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
+    private final HttpClient transport=HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).proxy(HttpClient.Builder.NO_PROXY)
             .connectTimeout(Duration.ofSeconds(5)).build();
     private final String base,project,token;
 

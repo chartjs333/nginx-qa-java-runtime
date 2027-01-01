@@ -185,7 +185,7 @@ final class Authority {
             Obj artifacts=old.child("artifacts");
             for (String key : new TreeSet<>(artifacts.keySet())) {
                 long n=artifacts.num(key);
-                check(n>0 && n<=BUNDLE_LIMIT,400,"INVALID_BACKUP");
+                check(n>=0 && n<=BUNDLE_LIMIT,400,"INVALID_BACKUP");
                 byte[] b=in.readNBytes((int)n);
                 check(b.length==n && sha(b).equals(key),400,"BACKUP_INTEGRITY_FAILURE");
                 install(b);

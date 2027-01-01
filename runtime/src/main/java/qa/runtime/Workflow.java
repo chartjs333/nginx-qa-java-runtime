@@ -33,10 +33,11 @@ record Workflow(Authority.Tx tx, Obj s) {
         long generation=1+assignments().records().stream().filter(a->a.is("node_id",id) && a.is("kind","assignment")
                 && a.num("rework_cycle")==0).count();
         long cycle=previous==null?0:previous.num("rework_cycle")+1;
+        long revision=previous==null?s.num("graph_revision"):previous.num("graph_revision");
         String occurrence=previous!=null?previous.str("occurrence_id"):"occ-"+digest(obj("generation",generation,
-                "graph_revision",1,"node_id",id,"sprint_id",sid(),"trigger_token_ids",tokens));
+                "graph_revision",revision,"node_id",id,"sprint_id",sid(),"trigger_token_ids",tokens));
         List<String> keys=previous!=null?List.of(previous.str("result_key")):inputs.stream().map(t->t.str("result_key")).toList();
-        String aid=keys.isEmpty()?stable("assignment",sid(),id,"1"):stable("assignment",sid(),occurrence,id,"1",
+        String aid=keys.isEmpty()?stable("assignment",sid(),id,"1"):stable("assignment",sid(),occurrence,id,Long.toString(revision),
                 previous==null?"accepted_result":"rework_result",Long.toString(cycle),String.join(",",keys));
         check(!assignments().containsKey(aid),409,"ASSIGNMENT_CONFLICT");
         if (branch!=null) for (Obj live:assignments().records()) {
@@ -47,7 +48,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         Obj a=obj("assignment_id",aid,"kind","assignment","node_id",id,"occurrence_id",occurrence,
                 "status","active","workspace_id",wid,"source_commit",head,"initial_head_commit",head,
                 "branch",branch,"artifact",artifact,"phone",actor.str("phone"),"agent_id",actor.str("id"),
-                "graph_revision",1,"rework_cycle",cycle,"source_result_keys",keys,"migration_state","awaiting_job");
+                "graph_revision",revision,"rework_cycle",cycle,"source_result_keys",keys,"migration_state","awaiting_job");
         if (feedback!=null) a.put("feedback",feedback);
         assignments().put(aid,a);
         for (Obj t:inputs) t.with("status","consumed","consumed_by_occurrence_id",occurrence);

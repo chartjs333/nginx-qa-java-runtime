@@ -37,10 +37,12 @@ class Build {
     public static void main(String[] args) throws Exception {
         compile("runtime","protocol","runtime");
         compile("game-client","protocol","game-client");
+        compile("agent-client","protocol","agent-client");
         jar("runtime","qa.runtime.Server");
         jar("game-client",null);
+        jar("agent-client",null);
         if (args.length>0 && args[0].equals("test")) {
-            compile("tests","protocol","runtime","game-client","tests");
+            compile("tests","protocol","runtime","agent-client","game-client","tests");
             String cp=out.resolve("tests")+File.pathSeparator+System.getenv().getOrDefault("QA_PG_JAR","build/none");
             int code=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                     "-Djava.io.tmpdir="+out.toAbsolutePath(),"-ea","-cp",cp,"qa.runtime.ContractTest").inheritIO().start().waitFor();

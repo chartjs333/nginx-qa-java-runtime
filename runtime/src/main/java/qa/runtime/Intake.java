@@ -3,7 +3,6 @@ package qa.runtime;
 import java.util.*;
 import static qa.protocol.Json.*;
 import java.nio.file.Path;
-import java.util.stream.Collectors;
 
 record Intake(Policy policy, Authority.Tx tx) {
     private static final String ID="[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9_-])?";
@@ -42,7 +41,7 @@ record Intake(Policy policy, Authority.Tx tx) {
             Obj graph=object(parse(raw));
             String remote=Policy.canonical(source.str("address"));
             validate(git,graph,remote,ref,commit);
-            Obj identity=obj("project_id",policy.project(),"repository_id",repo,"ref",ref,
+            Obj identity=obj("project_id",policy.project(),"repository_id",repo,
                     "commit",commit,"manifest_path",path,"manifest_sha256",sha(raw));
             Obj row=body.select("repository_id","ref","manifest_path").with("id",id,"project_id",policy.project(),
                     "status","pending","source","api","fingerprint",digest(body),"source_commit",commit,
@@ -64,12 +63,14 @@ record Intake(Policy policy, Authority.Tx tx) {
             check(Policy.canonical(policy.repo(r.str("repository_id")).str("address")).equals(r.str("remote")),409,"REMOTE_CHANGED");
             tx.read(r.str("artifact"));
             Obj s=obj("project_id",policy.project(),"sprint_id",sid,"identity",ident,"remote",r.str("remote"),
-                    "graph",r.child("graph"),"artifact",r.str("artifact"),"status","active","assignments",obj(),
+                    "graph",r.child("graph"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
                     "tokens",obj(),"receipts",obj(),"events",new ArrayList<>(),"blockers",new ArrayList<>());
             sprints().put(sid,s);
             new Workflow(tx,s).start();
+            s.put("initial_assignment_ids",List.copyOf(s.child("assignments").keySet()));
         }
-        Obj response=obj("sprint_id",sid,"status","active","phase","ACTIVATE","deduplicated",replay,
+        check(!sprint(sid).is("status","archived"),409,"ARCHIVED_SPRINT");
+        Obj response=obj("initial_assignment_ids",sprint(sid).list("initial_assignment_ids"),"sprint_id",sid,"status","active","phase","ACTIVATE","deduplicated",replay,
                 "execution_mode",r.str("mode"),"identity",ident,"workspace_source_commit",r.str("source_commit"));
         r.with("status","activated","response",response.copy(),"sprint_id",sid);
         r.remove("graph");
@@ -86,7 +87,7 @@ record Intake(Policy policy, Authority.Tx tx) {
         check(Set.of("create","reject_if_exists").contains(config.str("existing_branch_policy"))
                 && config.get("expected_branch_head")==null,422,"BRANCH_RESUME_UNSUPPORTED");
     }
-    private void validate(Git git,Obj graph,String remote,String ref,String commit) throws Exception {
+    void validate(Git git,Obj graph,String remote,String ref,String commit) throws Exception {
         valid(graph.num("schema_version")==1 && graph.is("sprint_type","managed_workspace_v1"));
         valid(!graph.containsKey("git_address") || Policy.canonical(graph.str("git_address")).equals(remote));
         Obj origin=graph.child("git"), execution=graph.child("execution");

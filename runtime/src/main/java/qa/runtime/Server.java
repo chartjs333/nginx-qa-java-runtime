@@ -89,6 +89,10 @@ public final class Server implements AutoCloseable {
         if (path.equals("/api/v1/agents/whoami")) return agents.start();
         if (post && path.equals(DISCOVER)) return agents.discover(body);
         if (post && path.startsWith(DELIVERY)) return agents.settle(path.substring(DELIVERY.length()),body);
+        if (post && path.matches("/api/v1/sprints/msv1-[0-9a-f]{64}/repair")) {
+            policy.authorize("operator",bearer);
+            return new GraphRepair(intake,intake.sprint(path.split("/")[4])).apply(body);
+        }
         String prefix="/api/v1/projects/"+policy.project()+"/";
         check(path.startsWith(prefix),404,"PROJECT_NOT_FOUND");
         String suffix=path.substring(prefix.length());
@@ -164,10 +168,10 @@ public final class Server implements AutoCloseable {
             if (post && p.length==3 && p[2].equals("start")) return intake.activate(p[1]);
         }
         if (!post && suffix.equals("sprints")) return obj("sprints",intake.sprints().records().stream()
-                .map(s->s.select("sprint_id","project_id","status","identity","blockers")).toList());
+                .map(s->s.select("sprint_id","project_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers")).toList());
         if (!post && p.length==2 && p[0].equals("sprints")) {
             Obj s=intake.sprint(p[1]);
-            return s.select("sprint_id","status","identity","blockers","tokens","events","receipts","publications")
+            return s.select("sprint_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers","tokens","events","receipts","publications")
                     .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
                             "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback")).toList());
         }
@@ -217,12 +221,17 @@ public final class Server implements AutoCloseable {
                 "result_key",r.str("result_key"),"reviewers",peers.stream().map(a->a.str("reviewer_id")).sorted().toList(),"files",files);
     }
     public static void main(String[] args) throws Exception {
-        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore CONFIG DATA [FILE]");
+        if (args.length>0 && args[0].equals("setup")) { Setup.run(args); return; }
+        if (args.length<3) throw new IllegalArgumentException("init|serve|backup|restore|import CONFIG DATA [FILE]");
         Obj config=object(parse(Files.readAllBytes(Path.of(args[1]))));
         Policy policy=new Policy(config);
         var authority=new Authority(Path.of(args[2]),config,args[0].equals("init"));
         switch (args[0]) {
             case "init" -> System.out.println("Authority initialized");
+            case "import" -> {
+                Obj summary=authority.run(tx->new Cutover(Path.of(args[3]),new Intake(policy,tx)).apply());
+                System.out.println(encode(summary));
+            }
             case "serve" -> {
                 System.setProperty("sun.net.httpserver.maxReqTime","30");
                 System.setProperty("sun.net.httpserver.maxRspTime","120");

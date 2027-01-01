@@ -26,6 +26,13 @@ jobs:
       - run: java Build.java test
       - run: cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/native --config Release --parallel 2
+      - name: Save tested Java distribution
+        if: runner.os == 'Linux' && matrix.java == 25
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-java-v3
+          path: build/*.jar
+          if-no-files-found: error
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 15

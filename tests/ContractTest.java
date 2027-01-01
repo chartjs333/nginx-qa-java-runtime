@@ -278,7 +278,16 @@ public class ContractTest {
         String head=candidate(base,"change","resumed");
         Obj body=stage(fresh,head);
         call(200,submitPath(fresh),cap(fresh,null),body);
-        approve(launcher);
+        try (var client=new qa.agent.SequentialClient(URI.create(origin),launcher,project,address)) {
+            Obj card=client.whoami();
+            ok(!card.child("sequence").containsKey("capability") && !card.child("delivery").containsKey("receipt"));
+            String id=aid(card);
+            card.child("agent").put("phone","0000");
+            fails(409,()->client.submit(obj("assignment_id",id,"status","APPROVE")));
+            ok(client.acknowledge(id).is("execution_authorized",true));
+            client.submit(obj("assignment_id",id,"status","APPROVE"));
+            fails(409,()->client.submit(obj("assignment_id",id,"status","APPROVE")));
+        }
         Obj pendingReview=claim(launcher);
         var backup=new ByteArrayOutputStream();
         authority.run(tx->{tx.backup(backup);return null;});
@@ -314,6 +323,13 @@ public class ContractTest {
         nextSource(g);
         boot(false);
         call(200,root+"sprints/start-from-git",operator,descriptor("parallel"));
+        String repair="/api/v1/sprints/"+sid+"/repair";
+        Obj patch=obj("expected_revision",1,"repair_source_commit",base,"idempotency_key","change-join",
+                "patch",obj("prompts",obj("join",obj("task-join","Validate both inputs"))));
+        call(409,repair,operator,patch.copy().with("patch",obj("profiles",obj("build","forbidden"))));
+        ok(call(200,repair,operator,patch).num("graph_revision")==2);
+        ok(call(200,repair,operator,patch).is("deduplicated",true));
+        call(409,repair,operator,patch.copy().with("idempotency_key","other"));
         for (String role:List.of(builder,extra)) {
             Obj card=claim(role);
             String head=candidate(base,role.equals(builder)?"left":"right","hello");
@@ -332,6 +348,7 @@ public class ContractTest {
         call(200,path+"/verify",verifier,proof);
         approve(reviewA); approve(reviewB);
         Obj finalCard=claim(last);
+        ok(finalCard.child("active_task").is("message","Validate both inputs") && finalCard.child("assignment").num("graph_revision")==2);
         bundle=http(root+"assignments/"+aid(finalCard)+"/input-bundle",last,null).body();
         call(200,submitPath(finalCard),last,stage(finalCard,gate.str("result_commit")));
         approve(reviewA); approve(reviewB);
@@ -373,10 +390,54 @@ public class ContractTest {
             Files.deleteIfExists(socket);
         }
     }
+    void migration() throws Exception {
+        Path pack=Files.createDirectories(tmp.resolve("package"));
+        Obj local=config.copy();
+        local.remove("jdbc"); local.remove("pool"); local.remove("session");
+        Obj s=authority.run(tx->tx.state.child("sprints").child(sid).copy());
+        Obj ident=s.child("identity");
+        Obj graph=s.child("graph");
+        String projectKey=digest(List.of(project,sid));
+        Obj a=s.child("assignments").records().stream().filter(x->x.is("node_id","build") && x.num("rework_cycle")==0).findFirst().orElseThrow();
+        Obj assignment=a.select("node_id","occurrence_id","assignment_id","workspace_id","initial_head_commit","source_commit","migration_state")
+                .with("status","active");
+        Obj workspace=a.select("assignment_id","workspace_id","artifact").with("legacy_branch",a.str("branch"),"head",base);
+        byte[] source=authority.run(tx->tx.read(a.str("artifact")));
+        Files.write(Files.createDirectory(pack.resolve("artifacts")).resolve(a.str("artifact")+".bundle"),source);
+        Obj active=obj("sprint_id",sid,"schema_version",2,"identity",ident,"status","active",
+                "graph_revision",1,"graph_revisions",List.of(obj("source","activation","artifact_source_commit",base,
+                        "definition",graph,"definition_sha256",digest(graph))),"workflow",obj("transition_tokens",List.of()),
+                "assignments",List.of(assignment),"workspaces",List.of(workspace),"active_assignment_ids",List.of(a.str("assignment_id")));
+        for (String key:List.of("result_receipts","review_assignments","reviews","reworks","integrations","repairs",
+                "coordinator_contexts","recovery_records","transition_journal","blocker_observations","processes","port_leases","branch_leases"))
+            active.put(key,List.of());
+        Obj snapshot=obj("project_id",project,"sprint_id",sid);
+        byte[] records=bytes(obj("sequence",1,"snapshot",snapshot,"snapshot_sha256",digest(snapshot),"checkpoint_id","first"));
+        Obj state=active.select("sprint_id","assignments","workspaces","branch_leases","active_assignment_ids").with(
+                "runtime_kind","native-isolated-pool","schema_version",3,"native_attempts",List.of(),"legacy_status","active",
+                "project_id",project,"checkpoint_count",1,"checkpoints_sha256",sha(records),"archive_sha256",digest(active));
+        Obj index=obj("format","managed-v3-cutover","sprints",List.of(obj("key",projectKey,"sha256",digest(state))));
+        Files.write(pack.resolve(projectKey+".legacy.json"),bytes(active));
+        Files.write(pack.resolve(projectKey+".v3.json"),bytes(state));
+        Files.write(pack.resolve("manifest.json"),bytes(index));
+        Files.write(pack.resolve("READY.json"),bytes(obj("manifest_sha256",digest(index))));
+        Authority dest=new Authority(tmp.resolve("imported"),local,true);
+        Authority.Mutation<Obj> op=tx->new Cutover(pack,new Intake(new Policy(local),tx)).apply();
+        Path checkpoints=pack.resolve(projectKey+".checkpoints.jsonl");
+        Files.write(checkpoints,new byte[]{0});
+        fails(409,()->dest.run(op));
+        Files.write(checkpoints,records);
+        ok(dest.run(op).num("imported")==1);
+        ok(dest.run(op).is("replay",true));
+        Obj card=dest.run(tx->new AgentProtocol(new Policy(local),tx,builder).discover(query));
+        ok(aid(card).equals(a.str("assignment_id")) && card.is("execution_authorized",false));
+        System.out.println("PASS cutover fixture, checkpoint tamper, replay and fresh delivery");
+    }
     public static void main(String[] args) throws Exception {
         var t=new ContractTest();
         try {
             t.course();
+            t.migration();
             t.sequence();
             t.parallel();
             if (System.getenv("QA_POOL_TEST")!=null) t.nativePool(System.getenv("QA_POOL_TEST"));
