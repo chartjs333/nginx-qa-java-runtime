@@ -200,7 +200,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
     }
     Obj amend(Binding b,Obj body) {
         body.only("profile","tasks","expected_revision");
-        check(b.live() && !b.task.containsKey("staged"),409,"SCOPE_ASSIGNMENT_NOT_ACTIVE");
+        check(b.live() && !b.task.containsKey("staged") && !b.task.containsKey("attempt"),409,"SCOPE_ASSIGNMENT_NOT_ACTIVE");
         long rev=b.task.containsKey("scope")?b.task.child("scope").num("effective_revision"):0;
         check(body.num("expected_revision")==rev,409,"SCOPE_REVISION_CONFLICT");
         body.str("profile");

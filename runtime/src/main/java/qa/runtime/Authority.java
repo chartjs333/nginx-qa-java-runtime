@@ -198,6 +198,10 @@ final class Authority {
                 for (Obj a : sprint.child("assignments").records()) {
                     a.remove("cap");
                     if (a.is("status","active")) {
+                        if (a.containsKey("attempt")) {
+                            check(Set.of("failed","completed","stopped").contains(a.child("attempt").str("phase")),409,"NATIVE_FENCE_REQUIRED");
+                            check(!a.child("attempt").is("phase","completed") || a.containsKey("staged"),409,"NATIVE_COLLECT_REQUIRED");
+                        }
                         a.remove("delivery");
                         a.remove("scope_ack");
                     }

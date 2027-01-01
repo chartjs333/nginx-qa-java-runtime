@@ -93,6 +93,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         check(a.is("initial_head_commit",b.str("from_commit")),409,"RESULT_CONFLICT");
         check(b.containsKey("git_branch") && a.is("branch",b.get("git_branch")),409,"RESULT_HEAD_MISMATCH");
         if (Set.of("STOP","NEED_DECISION").contains(outcome)) {
+            check(!a.containsKey("attempt") || Set.of("failed","stopped").contains(a.child("attempt").str("phase")),409,"NATIVE_ATTEMPT_UNSETTLED");
             check(a.is("initial_head_commit",head),409,"RESULT_CONFLICT");
             coordinator(a,outcome);
             return obj("assignment_id",aid,"status","RECOVERY_PENDING","deduplicated",false);

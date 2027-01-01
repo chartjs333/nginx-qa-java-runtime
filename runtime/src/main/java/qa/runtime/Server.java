@@ -115,8 +115,13 @@ public final class Server implements AutoCloseable {
                 return tx.read(b.task().str("artifact"));
             }
             policy.authorize("operator",bearer);
+            if (post && p.length==4 && p[2].equals("native")) {
+                check(policy.config().containsKey("pool"),409,"POOL_NOT_CONFIGURED");
+                return new NativePool(policy.config().child("pool"),tx).operate(b,p[3]);
+            }
             if (post && p.length==3 && p[2].equals("amend-scope")) return agents.amend(b,body);
             if (post && p.length==3 && p[2].equals("result-bundle")) {
+                check(!b.task().containsKey("attempt"),409,"NATIVE_COLLECT_REQUIRED");
                 check(b.authorized(),409,"EXECUTION_NOT_AUTHORIZED");
                 return b.workflow().stage(b.task(),raw);
             }

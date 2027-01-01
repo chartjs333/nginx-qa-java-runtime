@@ -17,6 +17,12 @@ jobs:
         with:
           distribution: temurin
           java-version: ${{ matrix.java }}
+      - name: Build C++ IPC test daemon
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p build
+          g++ -std=c++17 -DSUPERVISOR_POOL_TEST native/managed_pool.cpp -o build/pool-test
+          echo "QA_POOL_TEST=build/pool-test" >> "$GITHUB_ENV"
       - run: java Build.java test
       - run: cmake -S native -B build/native -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/native --config Release --parallel 2

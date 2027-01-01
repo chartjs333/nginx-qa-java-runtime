@@ -244,10 +244,142 @@ public class ContractTest {
         }
         System.out.println("PASS intake, races, Git, ACK/scope, restart, reject, two reviews, game proof and publication");
     }
+    void nextSource(Obj graph) throws Exception {
+        git("checkout","-f","twin-evolution/"+scenario);
+        source(graph);
+    }
+    void sequence() throws Exception {
+        nextSource(graph());
+        config.put("session",obj("sprint",sid,"phones",List.of("2864","2891","2892","2860"),"token_sha256",hash(launcher)));
+        boot(false);
+        call(200,root+"sprints/start-from-git",operator,descriptor("sequence"));
+        call(404,DISCOVER,builder,query);
+        call(403,"/api/v1/agents/whoami",builder,null);
+        ok(call(200,"/api/v1/agents/whoami",launcher,null).is("project_id",project));
+        Obj pending=call(200,DISCOVER,launcher,query);
+        Obj repeated=call(200,DISCOVER,launcher,query);
+        ok(receipt(pending).equals(receipt(repeated)));
+        String obsolete=cap(pending,null);
+        call(403,DELIVERY+"ack",launcher,receipt(pending));
+        call(200,DELIVERY+"nack",obsolete,receipt(pending));
+        Obj builderCard=claim(launcher);
+        call(403,DELIVERY+"ack",obsolete,receipt(pending));
+        Obj stop=payload(builderCard,base).with("status","NEED_DECISION");
+        call(200,submitPath(builderCard),cap(builderCard,null),stop);
+        call(403,submitPath(builderCard),cap(builderCard,null),stop);
+        Obj coord=claim(launcher);
+        ok(coord.is("assignment_kind","coordinator"));
+        Obj parameters=obj("source_commit",base,"node_id","build");
+        Obj recovery=obj("assignment_id",aid(coord),"idempotency_key","try-2","action","CONTINUE_NODE","parameters",parameters);
+        call(409,submitPath(coord),cap(coord,null),recovery.copy().with("parameters",parameters.copy().with("source_commit","unknown")));
+        call(200,submitPath(coord),cap(coord,null),recovery);
+        Obj fresh=claim(launcher);
+        ok(!aid(builderCard).equals(aid(fresh)));
+        String head=candidate(base,"change","resumed");
+        Obj body=stage(fresh,head);
+        call(200,submitPath(fresh),cap(fresh,null),body);
+        approve(launcher);
+        Obj pendingReview=claim(launcher);
+        var backup=new ByteArrayOutputStream();
+        authority.run(tx->{tx.backup(backup);return null;});
+        Obj local=config.copy(); local.remove("jdbc");
+        Authority restored=new Authority(tmp.resolve("restored"),local,true);
+        byte[] corrupt=backup.toByteArray(); corrupt[corrupt.length-1]^=1;
+        fails(400,()->restored.run(tx->{tx.restore(new ByteArrayInputStream(corrupt));return null;}));
+        restored.run(tx->{tx.restore(new ByteArrayInputStream(backup.toByteArray()));return null;});
+        fails(409,()->restored.run(tx->{tx.restore(new ByteArrayInputStream(backup.toByteArray()));return null;}));
+        String before=origin;
+        try (var replica=new Server(new Policy(local),restored,0)) {
+            origin="http://127.0.0.1:"+replica.port();
+            call(403,submitPath(pendingReview),cap(pendingReview,null),obj("assignment_id",aid(pendingReview),"status","APPROVE"));
+            approve(launcher);
+            ok(call(200,root+"sprints/"+sid,operator,null).is("status","completed"));
+        } finally { origin=before; }
+        call(200,submitPath(pendingReview),cap(pendingReview,null),obj("assignment_id",aid(pendingReview),"status","APPROVE"));
+        ok(call(200,root+"sprints/"+sid,operator,null).is("status","completed"));
+        System.out.println("PASS sequential rotation, recovery, portable restore, tamper and old grant rejection");
+    }
+    void parallel() throws Exception {
+        Obj g=graph();
+        g.child("execution").remove("start_node");
+        g.child("execution").with("mode","parallel","start_nodes",List.of("build","second"));
+        g.rows("nodes").getFirst().child("transitions").put("DONE","join");
+        g.list("nodes").add(node("second","2865","join").with("workspace",obj("access","write","git",
+                obj("assigned_branch","agent/second","existing_branch_policy","create"))));
+        g.list("nodes").add(node("join","2864","completed").with("agent",obj("phone","2866","id","join","name","join"),
+                "workspace",obj("access","read","join_strategy","merge_no_ff")));
+        String last=random();
+        config.child("roles").put("2866",hash(last));
+        config.remove("session");
+        nextSource(g);
+        boot(false);
+        call(200,root+"sprints/start-from-git",operator,descriptor("parallel"));
+        for (String role:List.of(builder,extra)) {
+            Obj card=claim(role);
+            String head=candidate(base,role.equals(builder)?"left":"right","hello");
+            call(200,submitPath(card),role,stage(card,head));
+            approve(reviewA);
+            approve(reviewB);
+        }
+        String status=root+"sprints/"+sid;
+        Obj gate=call(200,status,operator,null).rows("assignments").stream().filter(a->a.is("kind","integration")).findFirst().orElseThrow();
+        String path=status+"/integrations/"+gate.str("assignment_id");
+        call(404,DISCOVER,last,query);
+        ok(sha(http(path+"/bundle",verifier,null).body()).equals(gate.str("artifact")));
+        Obj proof=obj("commit",gate.str("result_commit"),"artifact",gate.str("artifact"),"evidence_sha256",hash("fixture-evidence"));
+        call(403,path+"/verify",operator,proof);
+        call(409,path+"/verify",verifier,proof.copy().with("commit",base));
+        call(200,path+"/verify",verifier,proof);
+        approve(reviewA); approve(reviewB);
+        Obj finalCard=claim(last);
+        bundle=http(root+"assignments/"+aid(finalCard)+"/input-bundle",last,null).body();
+        call(200,submitPath(finalCard),last,stage(finalCard,gate.str("result_commit")));
+        approve(reviewA); approve(reviewB);
+        ok(call(200,status,operator,null).is("status","completed"));
+        System.out.println("PASS parallel parents, no-ff integration, isolated verification and read-only join");
+    }
+    void nativePool(String executable) throws Exception {
+        Path dir=Files.createDirectories(tmp.resolve("pool"));
+        Path socket=Path.of("build","ipc-"+UUID.randomUUID());
+        var pb=new ProcessBuilder(executable).inheritIO();
+        pb.environment().put("POOL_TEST_ROOT",dir.toString());
+        pb.environment().put("POOL_TEST_SOCKET",socket.toString());
+        pb.environment().put("POOL_TEST_EXECUTORS",dir.resolve("workers").toString());
+        var p=pb.start();
+        try {
+            for (int i=0;i<200 && !Files.exists(socket);i++) Thread.sleep(10);
+            ok(p.isAlive() && Files.exists(socket));
+            nextSource(graph());
+            Obj job=obj("job","check","port",8123,"health_path","/live","cpu_percent",100,
+                    "memory_bytes",67108864,"process_count",32,"wall_time_seconds",30,"max_attempts",1,"startup_seconds",10,"backoff_seconds",1);
+            config.put("pool",obj("socket",socket.toString(),"artifacts",dir.toString(),"results",dir.toString(),"jobs",obj("build",job)));
+            boot(false);
+            call(200,root+"sprints/start-from-git",operator,descriptor("pool"));
+            Obj card=claim(builder);
+            String path=root+"assignments/"+aid(card)+"/native/";
+            call(409,path+"launch",operator,obj());
+            Obj prepared=call(200,path+"prepare",operator,obj());
+            ok(prepared.is("phase","prepared"));
+            ok(call(200,path+"prepare",operator,obj()).is("generation",prepared.str("generation")));
+            call(409,path+"collect",operator,obj());
+            boot(false);
+            ok(call(200,path+"status",operator,obj()).is("phase","prepared"));
+            ok(call(200,path+"stop",operator,obj()).is("phase","stopped"));
+            call(409,path+"launch",operator,obj());
+            System.out.println("PASS Java to C++ Unix socket prepare, reconciliation and stop");
+        } finally {
+            p.destroy();
+            if (!p.waitFor(5,TimeUnit.SECONDS)) p.destroyForcibly();
+            Files.deleteIfExists(socket);
+        }
+    }
     public static void main(String[] args) throws Exception {
         var t=new ContractTest();
         try {
             t.course();
+            t.sequence();
+            t.parallel();
+            if (System.getenv("QA_POOL_TEST")!=null) t.nativePool(System.getenv("QA_POOL_TEST"));
             System.out.println("PASS "+checks.get()+" checks");
         } finally {
             if (t.server!=null) t.server.close();
