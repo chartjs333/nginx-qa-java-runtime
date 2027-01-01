@@ -46,6 +46,26 @@ final class Cluster {
         Obj m=members.child(node);
         return m.is("boot",boot) && !m.is("retired",true) && m.num("expires")>tx.now;
     }
+    // The database lease fences acceptance of an old physical result. Only
+    // explicitly replayable jobs without external effects may be relocated.
+    static boolean expire(Obj nodes,Obj task,long now) {
+        if (!task.containsKey("attempt")) return false;
+        if (!task.containsKey("placement") || task.containsKey("staged")) return false;
+        Obj place=task.child("placement"), attempt=task.child("attempt");
+        if (!place.is("relocatable",true) || Set.of("stopped","failed","completed").contains(attempt.str("phase"))) return false;
+        Obj member=(Obj)nodes.get(place.str("owner"));
+        if (member!=null && member.is("boot",place.str("boot")) && member.num("expires")>now && !member.is("retired",true)) return false;
+        task.putIfAbsent("fenced_attempts",new ArrayList<>());
+        task.list("fenced_attempts").add(obj("placement",place.copy(),"attempt",attempt.copy(),"at",now));
+        if (task.list("fenced_attempts").size()>=3) {
+            attempt.with("phase","failed","reason","CLUSTER_EXECUTION_LEASE_LOST");
+        } else {
+            task.remove("attempt");
+            task.remove("placement");
+            task.put("required_job",place.str("job"));
+        }
+        return true;
+    }
     private void tick(Authority.Tx tx) {
         Obj cluster=state(tx), jobs=obj();
         if (policy.config().containsKey("pool")) {
@@ -56,17 +76,20 @@ final class Cluster {
         Obj nodes=cluster.child("members");
         for (Obj s:tx.state.child("sprints").records()) if (s.is("status","active")) {
             for (Obj a:s.child("assignments").records()) {
-                if (!a.is("kind","assignment") || !a.is("status","active") || a.containsKey("attempt") || a.containsKey("staged")) continue;
+                if (!a.is("kind","assignment") || !a.is("status","active") || a.containsKey("staged")) continue;
+                if (expire(nodes,a,tx.now)) new Workflow(tx,s).event("LEASE_FENCED",a.str("assignment_id"));
+                if (a.containsKey("attempt")) continue;
                 String target=a.str("node_id");
                 List<String> eligible=nodes.keySet().stream().filter(id->{
                     Obj m=nodes.child(id);
-                    return !m.is("retired",true) && m.num("expires")>tx.now && m.child("jobs").containsKey(target);
+                    return !m.is("retired",true) && m.num("expires")>tx.now && m.child("jobs").containsKey(target)
+                            && (!a.containsKey("required_job") || a.is("required_job",m.child("jobs").str(target)));
                 }).sorted().toList();
                 if (eligible.isEmpty()) continue;
                 String owner=eligible.get(Math.floorMod(a.str("assignment_id").hashCode(),eligible.size()));
                 Obj m=nodes.child(owner);
                 a.put("placement",obj("owner",owner,"boot",m.str("boot"),"epoch",cluster.num("epoch"),
-                        "job",m.child("jobs").str(target)));
+                        "job",m.child("jobs").str(target),"lease_id",UUID.randomUUID().toString()));
             }
         }
     }
@@ -75,6 +98,24 @@ final class Cluster {
         Obj place=a.child("placement");
         return place.is("owner",node) && place.is("boot",boot)
                 && place.is("job",digest(policy.config().child("pool").child("jobs").child(a.str("node_id"))));
+    }
+    Obj adopt(Authority.Tx tx,Obj body) throws Exception {
+        body.only("assignment_id","previous_boot","generation");
+        check(live(tx) && policy.config().containsKey("pool"),409,"NODE_UNAVAILABLE");
+        var binding=new AgentProtocol(policy,tx,"").find(body.str("assignment_id"));
+        Obj task=binding.task();
+        check(binding.authorized() && task.containsKey("placement") && task.containsKey("attempt")
+                && !task.containsKey("staged"),409,"MISSING_PLACEMENT");
+        Obj place=task.child("placement"), attempt=task.child("attempt"), pool=policy.config().child("pool");
+        check(place.is("owner",node) && place.is("boot",body.str("previous_boot")) && !place.is("boot",boot)
+                && place.is("job",digest(pool.child("jobs").child(task.str("node_id"))))
+                && attempt.is("generation",body.str("generation")) && !attempt.containsKey("reason"),409,"STALE_PLACEMENT");
+        // Verify the original physical job against the local Unix socket before
+        // restoring control. A missing pool or a different spec must abort.
+        Obj result=new NativePool(pool,tx).operate(binding,"status");
+        place.put("boot",boot);
+        binding.workflow().event("PLACEMENT_ADOPTED",binding.id());
+        return result.select("phase","generation","assignment");
     }
     Obj retire(Authority.Tx tx,Obj body) {
         Obj cluster=state(tx);

@@ -128,6 +128,7 @@ public final class Server implements AutoCloseable {
         if (cluster!=null && path.startsWith("/internal/v3/cluster")) {
             policy.authorize("operator",bearer);
             if (!post && path.equals("/internal/v3/cluster")) return Cluster.state(tx);
+            if (post && path.equals("/internal/v3/cluster/adopt")) return cluster.adopt(tx,body);
             if (post && path.equals("/internal/v3/cluster/retire")) return cluster.retire(tx,body);
             throw new Fault(404,"UNKNOWN_CLUSTER_ACTION");
         }
@@ -249,7 +250,7 @@ public final class Server implements AutoCloseable {
             Obj s=intake.sprint(p[1]);
             return s.select("sprint_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers","tokens","events","receipts","publications")
                     .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
-                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement")).toList());
+                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement","fenced_attempts")).toList());
         }
         throw new Fault(404,"ROUTE_NOT_FOUND");
     }

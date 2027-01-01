@@ -108,12 +108,16 @@ record NativePool(Obj cfg,Authority.Tx tx) {
         check(OPS.contains(op) && a.is("kind","assignment") && b.authorized(),409,"NATIVE_NOT_AUTHORIZED");
         check(cfg.child("jobs").containsKey(a.str("node_id")),409,"NATIVE_JOB_NOT_ALLOWED");
         Obj job=cfg.child("jobs").child(a.str("node_id"));
-        String gen="v3-"+digest(List.of(tx.state.str("authority"),tx.state.str("epoch"),
-                b.workflow().sid(),b.id(),a.str("artifact"))).substring(0,48);
+        List<String> identity=new ArrayList<>(List.of(tx.state.str("authority"),tx.state.str("epoch"),
+                b.workflow().sid(),b.id(),a.str("artifact")));
+        if (a.containsKey("placement") && a.child("placement").containsKey("lease_id"))
+            identity.add(a.child("placement").str("lease_id"));
+        String gen="v3-"+digest(identity).substring(0,48);
         String wire=spec(job,b,gen);
         if (!a.containsKey("attempt")) {
             check(op.equals("prepare") && !a.containsKey("staged"),409,"NATIVE_PREPARE_REQUIRED");
             export(a);
+            if (a.containsKey("placement")) a.child("placement").put("relocatable",job.is("relocatable",true));
             a.put("attempt",obj("generation",gen,"spec_sha256",hash(wire),"phase","ready"));
         }
         Obj attempt=a.child("attempt");

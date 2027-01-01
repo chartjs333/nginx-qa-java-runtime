@@ -513,7 +513,21 @@ public class ContractTest {
         ok(!Cluster.beat(c,"two","standby",2,obj()));
         fails(409,()->Cluster.beat(c,"one","imposter",3,obj()));
         ok(Cluster.beat(c,"two","standby",Cluster.TTL+2,obj()) && c.num("epoch")==2);
-        System.out.println("PASS conflict boundaries and scheduler epoch");
+        Obj member=c.child("members").child("two");
+        Obj place=obj("owner","two","boot","standby","job","check");
+        Obj active=obj("attempt",obj("phase","running"),"placement",place);
+        long expired=member.num("expires");
+        ok(!Cluster.expire(c.child("members"),active,expired));
+        place.put("relocatable",true);
+        ok(!Cluster.expire(c.child("members"),active,expired-1));
+        for (int i=1;i<=3;i++) {
+            active.with("attempt",obj("phase","running","generation","g"+i),"placement",place);
+            ok(Cluster.expire(c.child("members"),active,expired));
+            ok(active.list("fenced_attempts").size()==i);
+            if (i<3) ok(!active.containsKey("attempt") && active.is("required_job","check"));
+        }
+        ok(active.child("attempt").is("phase","failed"));
+        System.out.println("PASS conflict boundaries, scheduler epoch, stale worker fence and placement budget");
     }
     void migration() throws Exception {
         Path pack=Files.createDirectories(tmp.resolve("package"));
