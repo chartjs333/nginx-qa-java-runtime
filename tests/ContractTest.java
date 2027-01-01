@@ -100,7 +100,7 @@ public class ContractTest {
         origin="http://127.0.0.1:"+server.port();
     }
     HttpResponse<byte[]> http(String path,String credential,Object data) throws Exception {
-        var req=HttpRequest.newBuilder(URI.create(origin+path)).timeout(Duration.ofSeconds(90));
+        var req=HttpRequest.newBuilder(URI.create(origin+path)).timeout(Duration.ofSeconds(300));
         if (credential!=null) {
             if (List.of(operator,game,verifier,publisher).contains(credential)) req.header("Authorization","Bearer "+credential);
             else req.header("X-Nginx-QA-Scope-Token",credential);
@@ -491,6 +491,43 @@ public class ContractTest {
             Files.deleteIfExists(socket);
         }
     }
+    void modelConflict() throws Exception {
+        Obj g=graph();
+        g.child("execution").remove("start_node");
+        g.child("execution").with("mode","parallel","start_nodes",List.of("build","second"));
+        g.rows("nodes").getFirst().child("transitions").put("DONE","join");
+        g.list("nodes").add(node("second","2865","join").with("workspace",obj("access","write","git",
+                obj("assigned_branch","agent/second","existing_branch_policy","create"))));
+        g.list("nodes").add(node("join","2866","completed").with("workspace",obj("access","read","join_strategy","merge_no_ff")));
+        config.child("roles").put("2866",hash(random()));
+        config.put("resolver",obj("model","llama3.2:3b","paths",List.of("notes.txt")));
+        nextSource(g);
+        boot(true);
+        call(200,root+"sprints/start-from-git",operator,descriptor("model-conflict"));
+        for (String role:List.of(builder,extra)) {
+            Obj card=claim(role);
+            String head=candidate(base,"notes.txt",role.equals(builder)?"Supported colors: green, blue\n":"Supported colors: blue, red\n");
+            call(200,submitPath(card),role,stage(card,head));
+            approve(reviewA);
+            approve(reviewB);
+        }
+        String status=root+"sprints/"+sid, path=status+"/integrations/join/propose";
+        Obj body=obj("path","notes.txt","idempotency_key","test-proposal");
+        call(403,path,game,body);
+        call(403,path,operator,body.copy().with("path","unlisted.txt"));
+        Obj model=call(200,path,operator,body);
+        ok(model.is("model","llama3.2:3b") && model.str("response_sha256").matches("[0-9a-f]{64}"));
+        ok(call(200,path,operator,body).equals(model));
+        Obj sprint=call(200,status,operator,null);
+        ok(sprint.is("status","active"));
+        if (model.is("decision","PROPOSE")) {
+            ok(sprint.rows("assignments").stream().anyMatch(a->a.is("kind","integration")
+                    && a.is("status","verification_pending") && a.is("result_commit",model.str("commit"))));
+        } else ok(model.is("decision","DECLINE") && !sprint.list("blockers").isEmpty());
+        call(404,DISCOVER,reviewA,query);
+        Files.writeString(Path.of("build/resolver-receipt.json"),encode(model));
+        System.out.println("PASS Ollama conflict response "+model.str("decision")+" without auto-approval");
+    }
     void gitConflict() throws Exception {
         try (var g=new Git()) {
             String start=g.source(git,ref);
@@ -676,6 +713,7 @@ public class ContractTest {
     public static void main(String[] args) throws Exception {
         var t=new ContractTest();
         try {
+            if (System.getenv("QA_TEST_RESOLVER")!=null) { t.modelConflict(); return; }
             t.gitConflict();
             t.course();
             t.migration();

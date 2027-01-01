@@ -1,0 +1,38 @@
+name: Ollama integration conflict
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'runtime/src/main/java/qa/runtime/ConflictResolver.java'
+      - '.github/workflows/resolver.yml'
+permissions:
+  contents: read
+jobs:
+  proposal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - name: Start local model
+        run: |
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -e OLLAMA_KEEP_ALIVE=60m ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+          curl --retry-all-errors --retry 60 --retry-delay 2 --retry-connrefused -fsS http://127.0.0.1:11434/api/version
+          docker exec ollama ollama pull llama3.2:3b > /dev/null 2>pull.log || { tail -c 1024 pull.log; exit 1; }
+          curl -fsS http://127.0.0.1:11434/api/tags > models.json
+      - name: Run parallel Git parents and verify the model has no approval authority
+        run: java Build.java test
+        env:
+          QA_TEST_RESOLVER: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resolver-receipt
+          path: |
+            build/resolver-receipt.json
+            models.json
+          if-no-files-found: error
