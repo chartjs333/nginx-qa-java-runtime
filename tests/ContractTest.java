@@ -206,7 +206,23 @@ public class ContractTest {
         call(403,assignment+"/input-bundle",builder,null);
         call(200,DELIVERY+"ack",builder,receipt(redelivered));
         call(200,DELIVERY+"ack",builder,receipt(redelivered));
-        Obj scope=call(200,assignment+"/amend-scope",operator,obj("profile","fixed","tasks",List.of(obj("message","Check")),"expected_revision",0));
+        Obj context=call(200,assignment+"/scope-request-context",builder,null);
+        String endpoint=context.str("endpoint");
+        Obj revisions=context.select("expected_scope_revision","expected_execution_revision");
+        Obj change=revisions.copy().with("assignment_id",aid(c),"idempotency_key","scope-1","reason","Review fixture",
+                "proposal",obj("node_ids",List.of("build"),"reviewer_ids",List.of(),"retained_restrictions",List.of("Only reports"),
+                        "instructions","Check synthetic scope"),"source",obj("repository_key",Policy.canonical(address),"commit",base,"path",task));
+        call(403,endpoint,reviewA,change);
+        String rid=call(200,endpoint,builder,change).str("request_id");
+        ok(call(200,endpoint,builder,change).is("deduplicated",true));
+        Obj approve=revisions.copy().with("idempotency_key","decision-1","action","approve");
+        String decisions=endpoint+"/"+rid+"/decisions";
+        call(403,decisions,builder,approve);
+        call(409,decisions,operator,approve);
+        String validation=call(200,endpoint+"/"+rid+"/validate",operator,obj()).str("validation_id");
+        call(200,decisions,operator,approve.with("validation_id",validation));
+        ok(call(200,decisions,operator,approve).is("deduplicated",true));
+        Obj scope=call(200,assignment+"/effective-scope",builder,null);
         ok(call(200,DISCOVER,builder,query).is("execution_authorized",false));
         String ack=assignment+"/effective-scope/ack";
         call(409,ack,builder,obj("schema_version",1,"scope_context",obj()));
@@ -261,12 +277,13 @@ public class ContractTest {
     }
     void sequence() throws Exception {
         nextSource(graph());
-        config.put("session",obj("sprint",sid,"phones",List.of("2864","2891","2892","2860"),"token_sha256",hash(launcher)));
+        config.put("session",obj("sprint",sid,"phones",List.of("2864","2891","2892","2860"),"workers",obj("first",hash(launcher),"other",hash("seq."+extra))));
         boot(false);
         call(200,root+"sprints/start-from-git",operator,descriptor("sequence"));
         call(404,DISCOVER,builder,query);
         call(403,"/api/v1/agents/whoami",builder,null);
         ok(call(200,"/api/v1/agents/whoami",launcher,null).is("project_id",project));
+        call(409,"/api/v1/agents/whoami","seq."+extra,null);
         Obj pending=call(200,DISCOVER,launcher,query);
         Obj repeated=call(200,DISCOVER,launcher,query);
         ok(receipt(pending).equals(receipt(repeated)));
@@ -291,6 +308,7 @@ public class ContractTest {
         call(200,submitPath(fresh),cap(fresh,null),body);
         try (var client=new qa.agent.SequentialClient(URI.create(origin),launcher,project,address)) {
             Obj card=client.whoami();
+            client.heartbeat();
             ok(!card.child("sequence").containsKey("capability") && !card.child("delivery").containsKey("receipt"));
             String id=aid(card);
             card.child("agent").put("phone","0000");
@@ -402,6 +420,30 @@ public class ContractTest {
             Files.deleteIfExists(socket);
         }
     }
+    void gitConflict() throws Exception {
+        try (var g=new Git()) {
+            String start=g.source(git,ref);
+            String left=candidate(start,"collision.txt","left\n");
+            g.load(bundle,start,false);
+            String right=candidate(start,"collision.txt","right\n");
+            g.load(bundle,start,false);
+            fails(409,()->g.merge(List.of(left,right)));
+            fails(409,()->g.conflict(left,right,"wrong.txt"));
+            ok(g.conflict(left,right,"collision.txt").str("contents").contains("<<<<<<<"));
+            fails(409,()->g.resolveText(left,right,"collision.txt","<<<<<<<"));
+            String head=g.resolveText(left,right,"collision.txt","both\n");
+            g.ancestor(left,head);
+            g.ancestor(right,head);
+            ok(new String(g.blob(head,"collision.txt"),UTF_8).equals("both\n"));
+        }
+        git("checkout","-f","twin-evolution/"+scenario);
+        Obj c=obj("members",obj(),"expires",0L,"epoch",0L);
+        ok(Cluster.beat(c,"one","boot",1,obj()));
+        ok(!Cluster.beat(c,"two","standby",2,obj()));
+        fails(409,()->Cluster.beat(c,"one","imposter",3,obj()));
+        ok(Cluster.beat(c,"two","standby",Cluster.TTL+2,obj()) && c.num("epoch")==2);
+        System.out.println("PASS conflict boundaries and scheduler epoch");
+    }
     void migration() throws Exception {
         Path pack=Files.createDirectories(tmp.resolve("package"));
         Obj local=config.copy();
@@ -486,6 +528,7 @@ public class ContractTest {
     public static void main(String[] args) throws Exception {
         var t=new ContractTest();
         try {
+            t.gitConflict();
             t.course();
             t.migration();
             t.sequence();

@@ -87,7 +87,12 @@ public final class Server implements AutoCloseable {
             if (!binary && raw.length>0) check(header(x,"Content-Type").split(";")[0].equalsIgnoreCase("application/json"),415,"JSON_REQUIRED");
             Obj body=raw.length==0 || binary?obj():object(parse(raw));
             check(bearer.isEmpty() || !encode(body).contains(bearer),400,"CREDENTIAL_IN_REQUEST");
-            Object response=authority.run(tx->route(tx,path,post,bearer,role,body,raw));
+            Object response;
+            if (post && path.matches("/api/v1/projects/"+policy.project()+"/sprints/msv1-[a-f0-9]{64}/integrations/[A-Za-z0-9_.-]+/propose")) {
+                policy.authorize("operator",bearer);
+                String[] parts=path.split("/");
+                response=ConflictResolver.propose(policy,authority,parts[6],parts[8],body);
+            } else response=authority.run(tx->route(tx,path,post,bearer,role,body,raw));
             int code=post && path.endsWith("/pending-sprints") && object(response).is("deduplicated",false)?201:200;
             send(x,code,response);
         } catch (Fault f) {
@@ -138,6 +143,7 @@ public final class Server implements AutoCloseable {
         if (post && suffix.matches("agents/[0-9]{4}/whoami")) return agents.submit(p[1],body);
         if (suffix.startsWith("assignments/") && p.length>=3) {
             var b=agents.find(p[1]);
+            if (!post && p.length==3 && p[2].equals("scope-request-context")) return new Scopes(agents,b.sprint()).context(b);
             if (!post && p.length==3 && p[2].equals("effective-scope")) return agents.scope(b,null);
             if (post && suffix.endsWith("/effective-scope/ack") && p.length==4) return agents.scope(b,body);
             if (!post && p.length==3 && p[2].equals("input-bundle")) {
@@ -161,6 +167,14 @@ public final class Server implements AutoCloseable {
         if (p.length>=3 && p[0].equals("sprints")) {
             Obj s=intake.sprint(p[1]);
             Workflow w=new Workflow(tx,s);
+            if (p[2].equals("scope-requests")) {
+                var scopes=new Scopes(agents,s);
+                if (post && p.length==3) return scopes.create(body);
+                policy.authorize("operator",bearer);
+                if (!post && p.length==3) return obj("requests",scopes.requests().records());
+                if (post && p.length==5 && Set.of("validate","decisions").contains(p[4])) return scopes.operator(p[3],p[4],body);
+                throw new Fault(404,"UNKNOWN_SCOPE_OPERATION");
+            }
             if (!post && p.length==3 && p[2].equals("proof")) {
                 policy.authorize("game",bearer);
                 check(policy.repo(s.child("identity").str("repository_id")).is("game",true),403,"GAME_SCOPE_REQUIRED");
@@ -213,10 +227,11 @@ public final class Server implements AutoCloseable {
                 && r.is("result_key",t.str("result_key"))),409,"PUBLICATION_NOT_AUTHORIZED");
         String expected=body.get("expected_head")==null?"":body.str("expected_head");
         check(expected.isEmpty() || expected.matches("[0-9a-f]{40}"),400,"INVALID_HEAD");
-        String target=policy.repo(s.child("identity").str("repository_id")).str("publish_path");
+        Obj target=policy.repo(s.child("identity").str("repository_id"));
+        check(s.is("remote",Policy.canonical(target.str("address"))),409,"REMOTE_CHANGED");
         try (Git git=new Git()) {
             git.load(w.tx().read(r.str("artifact")),r.str("result_commit"),true);
-            git.publish(Path.of(target),a.str("branch"),expected);
+            git.publish(Intake.location(git,target,true),a.str("branch"),expected);
         }
         Obj receipt=obj("branch",a.str("branch"),"head",r.str("result_commit"),"status","published");
         s.putIfAbsent("publications",obj());
@@ -265,7 +280,7 @@ public final class Server implements AutoCloseable {
             }
             case "serve" -> {
                 System.setProperty("sun.net.httpserver.maxReqTime","30");
-                System.setProperty("sun.net.httpserver.maxRspTime","120");
+                System.setProperty("sun.net.httpserver.maxRspTime","300");
                 Server server=new Server(policy,authority,Math.toIntExact(config.num("port")));
                 Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(server::close));
                 System.out.println("Managed V3 on http://127.0.0.1:"+server.port());

@@ -55,19 +55,52 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         if (policy.reserved(b.sprint(),phone)) {
             check(b.live() && b.task.containsKey("cap") && b.task.child("cap").is("hash",hash(secret))
                     && b.task.child("cap").num("expires")>tx.now
-                    && b.task.child("cap").is("launcher",policy.config().child("session").str("token_sha256")),
+                    && validHost(b),
                     403,"SEQUENTIAL_CAPABILITY_MISMATCH");
         } else check(policy.role(secret).equals(phone),403,"MANAGED_IDENTITY_MISMATCH");
     }
+    private boolean validHost(Binding b) {
+        Obj cfg=policy.config().child("session"), cap=b.task.child("cap");
+        if (!policy.validLauncher(cap.str("launcher"))) return false;
+        if (!cfg.containsKey("workers")) return true;
+        Obj host=(Obj)b.sprint().get("launcher_lease");
+        return host!=null && host.num("expires")>tx.now && host.is("owner",cap.get("launcher"))
+                && host.is("generation",cap.get("host_generation"));
+    }
+    private Obj hostLease(Obj cfg) {
+        Obj s=new Intake(policy,tx).sprint(cfg.str("sprint"));
+        check(s.is("status","active"),409,"SESSION_INACTIVE");
+        Obj current=(Obj)s.get("launcher_lease");
+        if (current==null || current.num("expires")<=tx.now) {
+            for (Obj task:s.child("assignments").records()) if (task.is("status","active") && task.containsKey("cap")) {
+                task.remove("cap");
+                task.remove("delivery");
+                task.remove("scope_ack");
+            }
+            current=obj("owner",hash(secret),"generation",random());
+            s.put("launcher_lease",current);
+        }
+        check(current.is("owner",hash(secret)),409,"HOST_LEASE_CONFLICT");
+        current.put("expires",tx.now+60000L);
+        return current;
+    }
     Obj start() {
-        policy.session(secret);
-        return obj("answer","С каким Git-репозиторием ты работаешь?","reply_url",DISCOVER,
+        Obj cfg=policy.session(secret);
+        Obj start=obj("answer","С каким Git-репозиторием ты работаешь?","reply_url",DISCOVER,
                 "project_id",policy.project(),"lease_seconds",300);
+        if (cfg.containsKey("workers")) {
+            Obj lease=hostLease(cfg);
+            Obj s=new Intake(policy,tx).sprint(cfg.str("sprint"));
+            start.with("git_address","https://"+s.str("remote")+".git","cluster_lease_seconds",60,
+                    "cluster_session",lease.str("generation"));
+        }
+        return start;
     }
     Obj discover(Obj query) throws Exception {
         query.only("git_address","project_id","project_phone","git_context_key","lease_seconds");
         boolean seq=secret.startsWith("seq.");
-        if (seq) policy.session(secret);
+        Obj session=seq?policy.session(secret):null;
+        Obj host=seq && session.containsKey("workers")?hostLease(session):null;
         String phone=seq?"":policy.role(secret), remote=Policy.canonical(query.str("git_address"));
         check(query.opt("project_id",policy.project()).equals(policy.project()) && query.opt("project_phone",policy.project()).equals(policy.project())
                 && Set.of(remote,policy.project()).contains(query.opt("git_context_key",remote)),409,"V3_REPOSITORY_REFERENCE_CONFLICT");
@@ -104,11 +137,12 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
             Obj cap=(Obj)a.get("cap");
             if (cap==null || cap.num("expires")<=tx.now || !cap.is("launcher",hash(secret))) {
                 cap=obj("nonce",random(),"expires",tx.now+3600000,"launcher",hash(secret));
+                if (host!=null) cap.put("host_generation",host.str("generation"));
                 a.put("cap",cap);
             }
             String value=derive("v3cap.",cap.str("nonce"));
             cap.put("hash",hash(value));
-            response.put("sequence",obj("session",policy.config().child("session").opt("name","launcher"),
+            response.put("sequence",obj("session",host==null?session.opt("name","launcher"):host.str("generation"),
                     "capability",value,"expires_at",iso(cap.num("expires")),"header","X-Nginx-QA-Scope-Token",
                     "assignment_id",b.id(),"phone",a.str("phone")));
         }

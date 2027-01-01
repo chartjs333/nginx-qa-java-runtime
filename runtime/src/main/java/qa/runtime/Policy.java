@@ -19,13 +19,21 @@ record Policy(Obj config) {
         }
         if (config.containsKey("session")) {
             Obj session=config.child("session");
-            unique(credentials,session.str("token_sha256"));
+            if (session.containsKey("workers")) {
+                Obj workers=session.child("workers");
+                check(!workers.isEmpty() && !session.containsKey("token_sha256"),400,"INVALID_POOL");
+                for (String id:workers.keySet()) {
+                    check(id.matches("[a-zA-Z0-9_-]{1,64}"),400,"INVALID_WORKER");
+                    unique(credentials,workers.str(id));
+                }
+            } else unique(credentials,session.str("token_sha256"));
             check(session.str("sprint").matches("msv1-[a-f0-9]{64}") && !session.list("phones").isEmpty()
                     && config.child("roles").keySet().containsAll(session.list("phones")),400,"INVALID_SESSION");
         }
         for (Obj repo:config.child("repositories").records()) {
             canonical(repo.str("address"));
-            check(Path.of(repo.str("path")).isAbsolute(),400,"ABSOLUTE_PATH_REQUIRED");
+            if (repo.is("https",true)) check(!repo.is("game",true),400,"PRIVATE_GAME_MIRROR_REQUIRED");
+            else check(Path.of(repo.str("path")).isAbsolute(),400,"ABSOLUTE_PATH_REQUIRED");
         }
     }
     private static void unique(Set<String> seen,String key) {
@@ -56,8 +64,12 @@ record Policy(Obj config) {
     }
     Obj session(String token) {
         check(token.matches("seq\\.[a-zA-Z0-9_-]{43}") && config.containsKey("session")
-                && config.child("session").is("token_sha256",hash(token)),403,"SEQUENTIAL_LAUNCHER_REQUIRED");
+                && validLauncher(hash(token)),403,"SEQUENTIAL_LAUNCHER_REQUIRED");
         return config.child("session");
+    }
+    boolean validLauncher(String digest) {
+        Obj cfg=config.child("session");
+        return cfg.is("token_sha256",digest) || (cfg.containsKey("workers") && cfg.child("workers").containsValue(digest));
     }
     boolean reserved(Obj sprint,String phone) {
         return config.containsKey("session") && config.child("session").is("sprint",sprint.str("sprint_id"))

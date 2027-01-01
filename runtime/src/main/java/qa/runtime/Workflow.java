@@ -23,8 +23,11 @@ record Workflow(Authority.Tx tx, Obj s) {
         s.list("events").add(obj("kind",kind,"id",id,"at",Instant.ofEpochMilli(tx.now).toString()));
     }
     void start() {
-        for (String id:Intake.starts(execution()))
-            create(id,List.of(),s.child("identity").str("commit"),s.str("artifact"),null,null);
+        for (String id:Intake.starts(execution())) {
+            Obj entry=(Obj)s.child("entries").get(id);
+            create(id,List.of(),entry==null?s.child("identity").str("commit"):entry.str("head"),
+                    entry==null?s.str("artifact"):entry.str("artifact"),null,null);
+        }
         event("SPRINT_ACTIVATED",sid());
     }
     private void create(String id,List<Obj> inputs,String head,String artifact,Obj previous,String feedback) {

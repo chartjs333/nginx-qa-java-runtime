@@ -196,6 +196,7 @@ final class Authority {
             state.remove("cluster");
             state.put("epoch",UUID.randomUUID().toString());
             for (Obj sprint : state.child("sprints").records()) {
+                sprint.remove("launcher_lease");
                 for (Obj a : sprint.child("assignments").records()) {
                     a.remove("placement"); a.remove("cap");
                     if (a.is("status","active")) {

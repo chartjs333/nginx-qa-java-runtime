@@ -57,6 +57,14 @@ public final class SequentialClient implements AutoCloseable {
         check(claim!=null && claim.child("active_task").is("id",id),409,"STALE_ASSIGNMENT");
         return claim.child("sequence").str("capability");
     }
+    public void heartbeat() throws Exception {
+        check(claim!=null,409,"NO_SESSION");
+        try {
+            Obj response=request("/api/v1/agents/whoami",key,null);
+            check(response.is("project_id",project) && response.is("cluster_session",claim.child("sequence").str("session")),
+                    409,"HOST_LEASE_LOST");
+        } catch (Exception failure) { claim=null; throw failure; }
+    }
     public Obj acknowledge(String id) throws Exception {
         String cap=capability(id);
         if (claim.is("delivery_acknowledged",true)) return card();

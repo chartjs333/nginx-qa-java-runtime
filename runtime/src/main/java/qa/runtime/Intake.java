@@ -36,7 +36,8 @@ record Intake(Policy policy, Authority.Tx tx) {
         }
         check(requests().records().stream().filter(r->r.is("status","pending")).count()<128,429,"CLUSTER_INTAKE_QUEUE_FULL");
         try (Git git=new Git()) {
-            String commit=git.source(Path.of(source.str("path")),ref);
+            Path location=location(git,source,false);
+            String commit=git.source(location,ref);
             byte[] raw=git.blob(commit,path);
             check(raw.length<=262144,413,"MANIFEST_LIMIT");
             Obj graph=object(parse(raw));
@@ -44,10 +45,33 @@ record Intake(Policy policy, Authority.Tx tx) {
             validate(git,graph,remote,ref,commit);
             Obj identity=obj("project_id",policy.project(),"repository_id",repo,
                     "commit",commit,"manifest_path",path,"manifest_sha256",sha(raw));
+            String artifact=tx.install(git.export());
+            Obj entries=obj();
+            for (String entry:starts(graph.child("execution"))) {
+                Obj w=graph.rows("nodes").stream().filter(n->n.is("id",entry)).findFirst().orElseThrow().child("workspace");
+                if (w.is("access","read")) continue;
+                Obj spec=(w.containsKey("git")?w:graph).child("git");
+                String name=spec.str("assigned_branch"), mode=spec.str("existing_branch_policy");
+                String prior=git.lookup(location,name);
+                if (mode.equals("create") || mode.equals("reject_if_exists")) {
+                    check(prior==null,409,"BRANCH_ALREADY_EXISTS");
+                } else {
+                    check(prior!=null && (spec.get("expected_branch_head")==null || spec.is("expected_branch_head",prior)),
+                            409,"BRANCH_HEAD_CONFLICT");
+                    try (Git resumed=new Git()) {
+                        String head=resumed.source(location(resumed,source,false),"refs/heads/"+name);
+                        check(head.equals(prior),409,"BRANCH_MOVED");
+                        resumed.ancestor(commit,head);
+                        check(sha(resumed.blob(head,path)).equals(sha(raw)),409,"RESUME_MANIFEST_CHANGED");
+                        for (Obj f:graph.rows("files")) check(f.is("sha256",sha(resumed.blob(head,f.str("path")))),409,"RESUME_INPUT_CHANGED");
+                        entries.put(entry,obj("head",head,"artifact",tx.install(resumed.export())));
+                    }
+                }
+            }
             Obj row=body.select("repository_id","ref","manifest_path").with("id",id,"project_id",policy.project(),
                     "status","pending","source","api","fingerprint",digest(body),"source_commit",commit,
                     "mode",graph.child("execution").str("mode"),"sprint_id",null,"error",null,"identity",identity,
-                    "remote",remote,"artifact",tx.install(git.export()),"graph",graph);
+                    "remote",remote,"artifact",artifact,"entries",entries,"graph",graph);
             requests().put(id,row);
             return view(row).with("deduplicated",false);
         }
@@ -64,7 +88,7 @@ record Intake(Policy policy, Authority.Tx tx) {
             check(Policy.canonical(policy.repo(r.str("repository_id")).str("address")).equals(r.str("remote")),409,"REMOTE_CHANGED");
             tx.read(r.str("artifact"));
             Obj s=obj("project_id",policy.project(),"sprint_id",sid,"identity",ident,"remote",r.str("remote"),
-                    "graph",r.child("graph"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
+                    "graph",r.child("graph"),"entries",r.child("entries"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
                     "tokens",obj(),"receipts",obj(),"events",new ArrayList<>(),"blockers",new ArrayList<>());
             sprints().put(sid,s);
             new Workflow(tx,s).start();
@@ -83,10 +107,21 @@ record Intake(Policy policy, Authority.Tx tx) {
                 && policy.config().child("roles").containsKey(actor.str("phone")));
         actor.str("name");
     }
+    static Path location(Git git,Obj repo,boolean publish) {
+        if (repo.is("https",true)) {
+            check(!publish || repo.is("publish",true),403,"PUBLISH_DISABLED");
+            String key=publish?"write_credential":"read_credential";
+            git.https(repo.str("address"),repo.containsKey(key)?Path.of(repo.str(key)):null);
+            return null;
+        }
+        return Path.of(repo.str(publish?"publish_path":"path"));
+    }
     private void branch(Git git,Obj config) throws Exception {
         git.branch(config.str("assigned_branch"));
-        check(Set.of("create","reject_if_exists").contains(config.str("existing_branch_policy"))
-                && config.get("expected_branch_head")==null,422,"BRANCH_RESUME_UNSUPPORTED");
+        String mode=config.str("existing_branch_policy");
+        valid(Set.of("create","reject_if_exists","resume","require_exact_head").contains(mode));
+        if (mode.equals("require_exact_head") || config.get("expected_branch_head")!=null)
+            valid(config.str("expected_branch_head").matches("[0-9a-f]{40}") && Set.of("resume","require_exact_head").contains(mode));
     }
     void validate(Git git,Obj graph,String remote,String ref,String commit) throws Exception {
         valid(graph.num("schema_version")==1 && graph.is("sprint_type","managed_workspace_v1"));
