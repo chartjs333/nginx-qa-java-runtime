@@ -1,0 +1,71 @@
+name: Legacy SQLite export to Java
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/cutover.yml'
+      - 'runtime/src/main/java/qa/runtime/Cutover.java'
+      - 'runtime/src/main/java/qa/runtime/ImportRecovery.java'
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: chartjs333/nginx-qa
+          ref: e23e090e38b9db7762732b3fec9bca88794a23e2
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: java Build.java && python -m pip install -q -r upstream/requirements.txt
+      - name: Export a fenced SQLite fixture with the original binary and import it twice
+        working-directory: upstream
+        run: |
+          umask 077
+          python - <<'PY'
+          from tests.test_managed_runtime_v3 import ActualLegacyCutoverTests, export_legacy, APPROVAL
+          from pathlib import Path
+          import json, subprocess
+          java = ["java", "-jar", str(Path("../build/runtime.jar").resolve())]
+          for changed in (False, True):
+              fixture = ActualLegacyCutoverTests()
+              fixture.setUp()
+              try:
+                  importer, sprint = fixture.activate()
+                  before = importer.store.runtime_state(fixture.project_id, sprint)
+                  work = Path(before["workspaces"][0]["expected_root"])
+                  if changed:
+                      (work/"progress.txt").write_text("preserve progress")
+                      fixture.git("add","progress.txt",cwd=work)
+                      fixture.git("-c","user.name=QA","-c","user.email=qa@localhost","commit","-m","progress",cwd=work)
+                  head = fixture.git("rev-parse","HEAD",cwd=work)
+                  package = fixture.base/"package"
+                  export_legacy(importer.store.database_path, package, {}, **APPROVAL)
+                  private = fixture.base/"java"
+                  subprocess.run(java + ["setup", private, "9002", "main", fixture.manifest["git_address"],
+                                         fixture.remote, "2864,2860,2891,2892"],check=True)
+                  cmd = java + ["import",private/"config.json",private/"data",package]
+                  for replay in (False, True):
+                      assert json.loads(subprocess.check_output(cmd))["replay"] is replay
+                  authority = json.loads((private/"data/state").read_bytes())["state"]
+                  active = authority["sprints"][sprint]
+                  aid = before["assignments"][0]["assignment_id"]
+                  assignment = active["assignments"][aid]
+                  assert assignment["initial_head_commit"] == head and "delivery" not in assignment
+                  assert assignment["workspace_id"] == before["workspaces"][0]["workspace_id"]
+                  print("PASS SQLite source, checkpoint, workspace and replay. Progress",changed)
+              finally:
+                  fixture.tearDown()
+          PY

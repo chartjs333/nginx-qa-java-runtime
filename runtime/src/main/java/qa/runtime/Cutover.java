@@ -84,7 +84,14 @@ record Cutover(Path source, Intake intake) {
                 pending++;
                 decisions+=restoreReviews(state,archive,current,workspace);
             } else {
-                require(workspace.is("head",current.str("initial_head_commit")));
+                String base=current.str("initial_head_commit"), tip=workspace.str("head");
+                if (!base.equals(tip)) {
+                    require(current.get("branch")!=null);
+                    try (Git git=new Git()) {
+                        require(git.load(intake.tx().read(workspace.str("artifact")),base,false).equals(tip));
+                    }
+                    current.with("legacy_initial_head_commit",base,"initial_head_commit",tip);
+                }
                 current.put("artifact",workspace.str("artifact"));
             }
         }
