@@ -45,13 +45,13 @@ record Cutover(Path source, Intake intake) {
         }
     }
     private void resume(Obj state,Obj archive) throws Exception {
-        // Supported only at the boundary immediately following fresh intake.
+        // No transition is replayed. Outstanding reviews retain their original identities.
         check(archive.num("graph_revision")==1 && archive.rows("graph_revisions").size()==1
                 && archive.child("workflow").list("transition_tokens").isEmpty() && archive.get("scope_control")==null
                 && archive.list("processes").isEmpty() && archive.list("port_leases").isEmpty()
                 && state.list("native_attempts").isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
-        for (String field:List.of("result_receipts","review_assignments","reviews","reworks","integrations","repairs",
-                "coordinator_contexts","recovery_records","transition_journal","blocker_observations"))
+        for (String field:List.of("reworks","integrations","repairs",
+                "coordinator_contexts","recovery_records","blocker_observations"))
             check(archive.list(field).isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
         Obj identity=archive.child("identity");
         String sid=state.str("sprint_id"), head=identity.str("commit");
@@ -68,17 +68,74 @@ record Cutover(Path source, Intake intake) {
         require(active.keySet().equals(keys(state,"assignments","assignment_id"))
                 && active.keySet().equals(new HashSet<>(state.list("active_assignment_ids")))
                 && active.keySet().equals(new HashSet<>(archive.list("active_assignment_ids"))));
+        int pending=0, decisions=0;
         for (Obj a:state.rows("assignments")) {
             String id=a.str("assignment_id");
             Obj current=active.child(id);
-            require(a.is("status","active") && a.is("migration_state","awaiting_job")
+            boolean reviewing=a.is("status","reviews_pending");
+            require((reviewing || a.is("status","active")) && a.is("migration_state","awaiting_job")
                     && a.is("node_id",current.str("node_id")) && a.is("occurrence_id",current.str("occurrence_id"))
-                    && a.is("initial_head_commit",head) && a.is("source_commit",head));
+                    && a.is("initial_head_commit",current.str("initial_head_commit")) && a.is("source_commit",current.str("source_commit")));
             Obj workspace=state.rows("workspaces").stream().filter(w->w.is("assignment_id",id)).findFirst().orElseThrow();
-            require(workspace.is("head",head) && workspace.is("legacy_branch",current.get("branch"))
+            require(workspace.is("legacy_branch",current.get("branch"))
                     && workspace.is("workspace_id",a.str("workspace_id")));
-            current.with("artifact",workspace.str("artifact"),"workspace_id",a.str("workspace_id"));
+            current.put("workspace_id",a.str("workspace_id"));
+            if (reviewing) {
+                pending++;
+                decisions+=restoreReviews(state,archive,current,workspace);
+            } else {
+                require(workspace.is("head",current.str("initial_head_commit")));
+                current.put("artifact",workspace.str("artifact"));
+            }
         }
+        require(archive.list("result_receipts").size()==pending && archive.list("transition_journal").size()==pending
+                && archive.list("review_assignments").size()==2*pending && archive.list("reviews").size()==decisions);
+    }
+    static Obj single(Obj table,String name,String field,String id) {
+        var rows=table.rows(name).stream().filter(r->r.is(field,id)).toList();
+        require(rows.size()==1);
+        return rows.getFirst();
+    }
+    private int restoreReviews(Obj state,Obj archive,Obj source,Obj workspace) throws Exception {
+        var w=new Workflow(intake.tx(),intake.sprint(state.str("sprint_id")));
+        String aid=source.str("assignment_id"), base=source.str("initial_head_commit");
+        Obj old=single(archive,"result_receipts","assignment_id",aid);
+        String key=old.str("result_key"), commit=old.str("result_commit"), outcome=old.str("outcome");
+        Obj journal=single(archive,"transition_journal","result_key",key);
+        require(key.equals("result-"+digest(List.of(aid,outcome,commit))) && old.is("from_commit",base)
+                && w.node(source.str("node_id")).child("transitions").containsKey(outcome)
+                && journal.is("state","REVIEWS_PENDING") && journal.is("assignment_id",aid)
+                && journal.is("result_commit",commit) && journal.is("outcome",outcome)
+                && journal.list("transition_token_ids").isEmpty() && workspace.is("head",commit));
+        Obj result=single(state,"result_artifacts","result_key",key);
+        require(result.is("assignment_id",aid) && result.is("head",commit));
+        String artifact=result.str("artifact");
+        try (Git git=new Git()) {
+            require(git.load(intake.tx().read(artifact),base,source.get("branch")==null).equals(commit));
+        }
+        Obj receipt=old.select("result_key","assignment_id","from_commit","result_commit","outcome","accepted_at","request_fingerprint")
+                .with("artifact",artifact);
+        w.receipts().put(key,receipt);
+        source.with("status","reviews_pending","result_key",key,"staged",obj("head",commit,"artifact",artifact));
+        w.reviewers(receipt);
+        int count=0;
+        for (Obj task:w.peers(key)) {
+            String id=task.str("assignment_id");
+            Obj original=single(archive,"review_assignments","assignment_id",id);
+            require(original.is("source_assignment_id",aid) && original.is("result_commit",commit)
+                    && original.is("result_key",key) && original.is("reviewer_phone",task.str("phone"))
+                    && original.is("reviewer_id",task.str("reviewer_id"))
+                    && original.num("reviewer_index")==task.num("reviewer_index"));
+            if (original.is("status","active") && original.get("decision")==null) continue;
+            Obj decision=single(archive,"reviews","assignment_id",id);
+            require(++count==1 && original.is("status","decided") && original.is("decision","APPROVE")
+                    && decision.is("decision","APPROVE") && decision.is("result_key",key)
+                    && decision.is("result_commit",commit) && decision.is("source_assignment_id",aid)
+                    && decision.is("reviewer_id",task.str("reviewer_id")));
+            task.with("status","completed","decision","APPROVE","legacy_decision_sha256",digest(decision));
+        }
+        w.event("REVIEWS_RESTORED",key);
+        return count;
     }
     Obj apply() throws Exception {
         Obj root=intake.tx().state;

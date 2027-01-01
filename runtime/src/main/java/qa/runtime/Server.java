@@ -167,6 +167,10 @@ public final class Server implements AutoCloseable {
         if (p.length>=3 && p[0].equals("sprints")) {
             Obj s=intake.sprint(p[1]);
             Workflow w=new Workflow(tx,s);
+            if (post && p.length==3 && p[2].equals("retry-import")) {
+                policy.authorize("operator",bearer);
+                return new ImportRecovery(intake,p[1]).retry(body);
+            }
             if (p[2].equals("scope-requests")) {
                 var scopes=new Scopes(agents,s);
                 if (post && p.length==3) return scopes.create(body);

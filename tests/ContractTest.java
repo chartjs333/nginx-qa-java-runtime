@@ -485,7 +485,65 @@ public class ContractTest {
         ok(dest.run(op).is("replay",true));
         Obj card=dest.run(tx->new AgentProtocol(new Policy(local),tx,builder).discover(query));
         ok(aid(card).equals(a.str("assignment_id")) && card.is("execution_authorized",false));
-        System.out.println("PASS cutover fixture, checkpoint tamper, replay and fresh delivery");
+        Obj r=s.child("receipts").child(a.str("result_key"));
+        String key=r.str("result_key"), artifact=r.str("artifact"), commit=r.str("result_commit");
+        byte[] priorBundle=authority.run(tx->tx.read(artifact));
+        Files.write(pack.resolve("artifacts/"+artifact+".bundle"),priorBundle);
+        assignment.put("status","reviews_pending");
+        workspace.with("artifact",artifact,"head",commit);
+        List<Obj> peers=s.child("assignments").records().stream().filter(t->t.is("kind","review") && t.is("result_key",key))
+                .map(t->t.copy().with("status","active","decision",null)).toList();
+        Obj first=peers.getFirst().with("status","decided","decision","APPROVE");
+        active.with("review_assignments",peers,"reviews",List.of(first),"result_receipts",List.of(r),
+                "transition_journal",List.of(r.copy().with("state","REVIEWS_PENDING","transition_token_ids",List.of())));
+        state.with("result_artifacts",List.of(r.copy().with("head",commit)));
+        writePackage(pack,projectKey,state,active);
+        Authority review=new Authority(tmp.resolve("review"),local,true);
+        ok(review.run(op).num("imported")==1);
+        review.run(tx->{
+            Workflow flow=new Workflow(tx,tx.state.child("sprints").child(sid));
+            ok(flow.peers(key).stream().filter(t->t.is("decision","APPROVE")).count()==1);
+            Obj pending=flow.peers(key).stream().filter(t->t.is("status","active")).findFirst().orElseThrow();
+            ok(!pending.containsKey("delivery"));
+            flow.submit(pending,obj("assignment_id",pending.str("assignment_id"),"status","APPROVE"));
+            ok(flow.receipts().child(key).is("approved",true));
+            return null;
+        });
+        first.put("reviewer_phone","9999");
+        writePackage(pack,projectKey,state,active);
+        Authority invalid=new Authority(tmp.resolve("invalid-review"),local,true);
+        fails(409,()->invalid.run(op));
+
+        for (String field:List.of("assignments","active_assignment_ids","workspaces","reviews","review_assignments","result_receipts","transition_journal")) {
+            active.put(field,List.of());
+            if (state.containsKey(field)) state.put(field,List.of());
+        }
+        active.with("workflow",null,"status","failed","workspace_source_commit",base,
+                "import_attempts",List.of(obj("attempt_id","old","status","failed","identity",ident)));
+        state.with("result_artifacts",List.of(),"legacy_status","failed",
+                "source_artifacts",List.of(obj("head",base,"artifact",a.str("artifact"))),
+                "import_recovery",List.of(obj("attempt_id","old","generation",0,"source_commit",base,
+                        "plans",List.of(obj("node_id","build","initial_head_commit",base)))));
+        writePackage(pack,projectKey,state,active);
+        Authority recovery=new Authority(tmp.resolve("recovery"),local,true);
+        ok(recovery.run(op).num("imported")==1);
+        Obj retry=obj("failed_attempt_id","wrong","recovery_idempotency_key","second");
+        Authority.Mutation<Obj> repeat=tx->new ImportRecovery(new Intake(new Policy(local),tx),sid).retry(retry);
+        fails(409,()->recovery.run(repeat));
+        retry.put("failed_attempt_id","old");
+        ok(recovery.run(repeat).is("status","active"));
+        ok(recovery.run(repeat).is("deduplicated",true));
+        retry.put("recovery_idempotency_key","third");
+        fails(409,()->recovery.run(repeat));
+        System.out.println("PASS cutover, tamper, fresh delivery, pending quorum, frozen import retry");
+    }
+    void writePackage(Path pack,String projectKey,Obj state,Obj archive) throws Exception {
+        state.put("archive_sha256",digest(archive));
+        Obj index=obj("format","managed-v3-cutover","sprints",List.of(obj("key",projectKey,"sha256",digest(state))));
+        Files.write(pack.resolve(projectKey+".legacy.json"),bytes(archive));
+        Files.write(pack.resolve(projectKey+".v3.json"),bytes(state));
+        Files.write(pack.resolve("manifest.json"),bytes(index));
+        Files.write(pack.resolve("READY.json"),bytes(obj("manifest_sha256",digest(index))));
     }
     void publisher() throws Exception {
         git("checkout","-f","twin-evolution/"+scenario);

@@ -115,7 +115,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         event("RESULT_ACCEPTED",key);
         return receipt.select("assignment_id","result_key","outcome","result_commit").with("status","REVIEWS_PENDING","deduplicated",false);
     }
-    private void reviewers(Obj receipt) {
+    void reviewers(Obj receipt) {
         int index=0;
         for (Obj r:execution().rows("reviewers")) {
             String id=stable("review",receipt.str("result_key"),Integer.toString(++index));
