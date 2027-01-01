@@ -43,6 +43,8 @@ python -u game-client/temporal_adapter.py course "$GAME_HOME/test-course" \
 
 ## Проверка скачанного архива
 
+[Повторный прогон на c92b7f8](https://github.com/chartjs333/nginx-qa-java-runtime/actions/runs/53146280113) проверил запуск игрового интерфейса, отказ при обращении к автору без авторизации и остановку дочернего Java-процесса. Затем игра прошла девять стадий до `adult` с перезапуском Runtime после четвёртой и применила авторскую коррекцию. Ветка `actual` не изменилась. [Архив повторного прогона](https://github.com/chartjs333/nginx-qa-java-runtime/actions/runs/53146280113/artifacts/18407938984) проверен с помощью `VerifyCourse.java` и [сборки ff21cfc](https://github.com/chartjs333/nginx-qa-java-runtime/actions/runs/53154791974). В нём 30 решений, десять пар одобрений, один выбор автора и 31 уникальная пара запроса и ответа. Во всех ролях использовалась одна и та же модель.
+
 В [первом полном прогоне](https://github.com/chartjs333/nginx-qa-java-runtime/actions/runs/53144058902) получены 30 решений по назначениям и один выбор автора. Обе роли рецензентов подтвердили десять одинаковых кандидатов. Использована модель llama3.2:3b с digest `a80c4f17acd55265feec403c7aef86be0c25983ab279d83f3bcd3abbcb5b8b72`. Скачайте артефакт [model-receipts](https://github.com/chartjs333/nginx-qa-java-runtime/actions/runs/53144058902/artifacts/18405074117), пока он хранится в Actions. Для проверки из корня собранного проекта выполните
 
 ```bash
