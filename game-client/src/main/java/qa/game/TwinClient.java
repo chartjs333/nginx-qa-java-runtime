@@ -78,8 +78,8 @@ public final class TwinClient implements AutoCloseable {
                 && proof.list("reviewers").size()==2 && proof.list("reviewers").stream().distinct().count()==2,
                 409,"NATIVE_REVIEW_QUORUM");
         Obj files=proof.child("files");
-        check(files.is("twin-evolution-task.json",expectedMarker) && files.is("twin-evolution-result.json",expectedMarker)
-                && files.is("twin-physiology-result.json",recomputedReport),409,"NATIVE_RESULT_MISMATCH");
+        check(digest(files.child("twin-evolution-task.json")).equals(digest(expectedMarker)) && digest(files.child("twin-evolution-result.json")).equals(digest(expectedMarker))
+                && digest(files.child("twin-physiology-result.json")).equals(digest(recomputedReport)),409,"NATIVE_RESULT_MISMATCH");
         return proof.select("result_key","commit","bundle","reviewers").with("marker",expectedMarker,"binding",binding);
     }
     @Override public void close() { transport.close(); }

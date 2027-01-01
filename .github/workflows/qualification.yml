@@ -57,3 +57,18 @@ jobs:
           QA_JDBC: jdbc:postgresql://127.0.0.1:5432/postgres
           QA_DB_PASSWORD: test-only
           QA_PG_JAR: /usr/share/java/postgresql.jar
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and exercise the packaged server
+        run: |
+          docker build -t qa-java:test .
+          docker volume create qa-test
+          docker run --rm --user 0 -v qa-test:/store --entrypoint chown qa-java:test 10001 /store
+          docker run --rm -v qa-test:/store --entrypoint git qa-java:test init --bare /store/mirror
+          docker run --rm -v qa-test:/store qa-java:test setup /store/local 9002 demo https://example.invalid/team/demo.git /store/mirror 2864,2860,2891,2892
+          docker run -d --name qa -v qa-test:/store qa-java:test serve /store/local/config.json /store/local/data
+          trap 'docker logs qa; docker rm -f qa; docker volume rm qa-test' EXIT
+          docker exec qa curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:9080/healthz | grep '"ready":true'

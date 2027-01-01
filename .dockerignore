@@ -1,0 +1,12 @@
+**
+!Build.java
+!protocol/
+!protocol/**
+!git-support/
+!git-support/**
+!runtime/
+!runtime/**
+!game-client/
+!game-client/**
+!agent-client/
+!agent-client/**

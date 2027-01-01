@@ -167,9 +167,19 @@ public class ContractTest {
         call(409,pending,operator,req.copy().with("ref","refs/heads/changed"));
         call(404,DISCOVER,builder,query);
         String start=pending+"/"+first.str("id")+"/start";
-        try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+        try (var replica=config.containsKey("jdbc") ? new Server(policy,new Authority(data,config,false),0) : null;
+             var pool=Executors.newVirtualThreadPerTaskExecutor()) {
             var calls=new ArrayList<Future<Obj>>();
-            for (int i=0;i<12;i++) calls.add(pool.submit(()->call(200,start,operator,obj())));
+            for (int i=0;i<12;i++) {
+                if (replica==null || i%2==0) calls.add(pool.submit(()->call(200,start,operator,obj())));
+                else calls.add(pool.submit(()->{
+                    var activationRequest=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+replica.port()+start))
+                            .header("Authorization","Bearer "+operator).POST(HttpRequest.BodyPublishers.noBody()).build();
+                    var res=client.send(activationRequest,HttpResponse.BodyHandlers.ofByteArray());
+                    ok(res.statusCode()==200);
+                    return object(parse(res.body()));
+                }));
+            }
             int created=0;
             for (var future:calls) {
                 Obj r=future.get();

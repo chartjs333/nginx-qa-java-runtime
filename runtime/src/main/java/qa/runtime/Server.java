@@ -6,6 +6,7 @@ import static qa.protocol.Json.*;
 import com.sun.net.httpserver.*;
 import java.io.*;
 import java.net.*;
+import java.time.Duration;
 import java.nio.file.*;
 import java.util.concurrent.*;
 import static qa.runtime.AgentProtocol.*;
@@ -15,6 +16,7 @@ public final class Server implements AutoCloseable {
     private final ExecutorService executor=Executors.newVirtualThreadPerTaskExecutor();
     private final Semaphore requests=new Semaphore(64), uploads=new Semaphore(3);
     private final HttpServer http;
+    private final Future<?> reconciler;
     private final Authority authority;
     private final Policy policy;
 
@@ -24,9 +26,22 @@ public final class Server implements AutoCloseable {
         http.setExecutor(executor);
         http.createContext("/",this::handle);
         http.start();
+        reconciler=policy.config().containsKey("pool") ? executor.submit(this::poll) : null;
     }
     int port() { return http.getAddress().getPort(); }
-    public void close() { http.stop(1); executor.close(); }
+    public void close() {
+        if (reconciler!=null) reconciler.cancel(true);
+        http.stop(1); executor.close();
+    }
+    private void poll() {
+        while (!Thread.currentThread().isInterrupted()) {
+            try {
+                Thread.sleep(Duration.ofSeconds(3));
+                NativePool.reconcile(policy,authority);
+            } catch (InterruptedException stop) { return; }
+            catch (Exception failure) { System.err.println("Native reconcile unavailable"); }
+        }
+    }
     private static String header(HttpExchange x,String name) {
         var values=x.getRequestHeaders().get(name);
         if (values==null) return "";
@@ -174,7 +189,7 @@ public final class Server implements AutoCloseable {
             Obj s=intake.sprint(p[1]);
             return s.select("sprint_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers","tokens","events","receipts","publications")
                     .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
-                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback")).toList());
+                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged")).toList());
         }
         throw new Fault(404,"ROUTE_NOT_FOUND");
     }

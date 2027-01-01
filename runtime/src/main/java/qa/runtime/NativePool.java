@@ -66,6 +66,38 @@ record NativePool(Obj cfg,Authority.Tx tx) {
         check(Files.isRegularFile(target,LinkOption.NOFOLLOW_LINKS) && Files.size(target)<=Authority.BUNDLE_LIMIT
                 && sha(Files.readAllBytes(target)).equals(key),409,"NATIVE_ARTIFACT_MISMATCH");
     }
+    /** Each poll commits one phase at a time. After a lost launch response
+     * query the pool for the same generation before deciding what to do. */
+    static void reconcile(Policy policy,Authority authority) throws Exception {
+        Obj pool=policy.config().child("pool");
+        List<String> due=authority.run(tx->{
+            List<String> ids=new ArrayList<>();
+            for (Obj s:tx.state.child("sprints").records()) if (s.is("status","active"))
+                for (Obj a:s.child("assignments").records()) {
+                    if (!a.is("kind","assignment") || !a.is("status","active") || a.containsKey("staged")) continue;
+                    if (pool.child("jobs").containsKey(a.str("node_id"))
+                            && pool.child("jobs").child(a.str("node_id")).is("auto",true)) ids.add(a.str("assignment_id"));
+                }
+            return ids;
+        });
+        for (String id:due) try {
+            authority.run(tx->{
+                Binding b=new AgentProtocol(policy,tx,"").find(id);
+                Obj a=b.task();
+                if (!b.authorized() || a.containsKey("staged")) return null;
+                var poolClient=new NativePool(pool,tx);
+                if (!a.containsKey("attempt")) return poolClient.operate(b,"prepare");
+                String phase=a.child("attempt").str("phase");
+                if (phase.equals("completed")) return poolClient.operate(b,"collect");
+                if (TERMINAL.contains(phase)) return null;
+                Obj status=poolClient.operate(b,"status");
+                if (status.is("phase","prepared")) return poolClient.operate(b,"launch");
+                return status;
+            });
+        } catch (Fault failure) {
+            System.err.println("Native reconcile "+id+" "+failure.getMessage());
+        }
+    }
     Obj operate(Binding b,String op) throws Exception {
         Obj a=b.task();
         check(OPS.contains(op) && a.is("kind","assignment") && b.authorized(),409,"NATIVE_NOT_AUTHORIZED");
