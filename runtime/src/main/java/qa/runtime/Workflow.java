@@ -53,8 +53,10 @@ record Workflow(Authority.Tx tx, Obj s) {
                 "status","active","workspace_id",wid,"source_commit",head,"initial_head_commit",head,
                 "branch",branch,"artifact",artifact,"phone",actor.str("phone"),"agent_id",actor.str("id"),
                 "graph_revision",revision,"rework_cycle",cycle,"source_result_keys",keys,"migration_state","awaiting_job");
+        if (w.containsKey("process")) a.put("requires_native",true);
         if (feedback!=null) a.put("feedback",feedback);
         assignments().put(aid,a);
+        LegacyScopes.bind(this,a);
         for (Obj t:inputs) t.with("status","consumed","consumed_by_occurrence_id",occurrence);
         event("ASSIGNMENT_CREATED",aid);
     }
@@ -126,6 +128,7 @@ record Workflow(Authority.Tx tx, Obj s) {
                     "source_assignment_id",receipt.str("assignment_id"),"reviewer_id",r.str("id"),"reviewer_index",index,"issued_reviewer",r.copy(),
                     "phone",r.str("phone"),"reviewer_phone",r.str("phone"),"status","active","decision",null);
             assignments().put(id,task);
+            LegacyScopes.bind(this,task);
         }
     }
     List<Obj> peers(String key) {
@@ -280,6 +283,7 @@ record Workflow(Authority.Tx tx, Obj s) {
                 "status","active","coordinator_id",actor.str("id"),"reason_code",reason,
                 "failed_assignment_id",a.str("assignment_id"),"source_commit",a.str("source_commit"),"failed_node",a.str("node_id")));
         Obj context=assignments().child(id);
+        LegacyScopes.bind(this,context);
         if (reason.equals("REVIEW_REJECTED")) context.put("rejected_result_key",a.str("result_key"));
         if (reason.equals("HANDOFF_DELIVERY_FAILED")) context.put("result_key",a.list("source_result_keys").getFirst());
         event("COORDINATOR_REQUIRED",id);

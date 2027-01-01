@@ -47,9 +47,9 @@ record Cutover(Path source, Intake intake) {
     private void resume(Obj state,Obj archive) throws Exception {
         // No transition is replayed. Outstanding reviews retain their original identities.
         check(archive.num("graph_revision")==1 && archive.rows("graph_revisions").size()==1
-                && archive.get("scope_control")==null
-                && archive.list("processes").isEmpty() && archive.list("port_leases").isEmpty()
-                && state.list("native_attempts").isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
+                && archive.rows("processes").stream().allMatch(p->Set.of("STOPPED","FAILED").contains(p.str("state")))
+                && archive.rows("port_leases").stream().allMatch(p->p.is("status","released")),
+                409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
         for (String field:List.of("integrations","repairs",
                 "coordinator_contexts","recovery_records","blocker_observations"))
             check(archive.list(field).isEmpty(),409,"CUTOVER_NEEDS_LEGACY_RECOVERY");
@@ -63,6 +63,8 @@ record Cutover(Path source, Intake intake) {
         Workflow flow=new Workflow(intake.tx(),intake.sprint(sid));
         Obj active=flow.assignments();
         int decisions=new LegacyTransitions(flow,archive,state).replay(), pending=flow.receipts().size();
+        Set<String> nativeIds=keys(state,"native_attempts","assignment");
+        keys(state,"native_attempts","generation");
         Set<String> all=new HashSet<>(), live=new HashSet<>();
         for (Obj task:active.records()) if (task.is("kind","assignment")) {
             all.add(task.str("assignment_id"));
@@ -80,13 +82,26 @@ record Cutover(Path source, Intake intake) {
                 continue;
             }
             boolean reviewing=a.is("status","reviews_pending");
-            require((reviewing || a.is("status","active")) && a.is("migration_state","awaiting_job")
+            require((reviewing || a.is("status","active")) && a.is("migration_state",nativeIds.contains(id)?"native":"awaiting_job")
                     && a.is("node_id",current.str("node_id")) && a.is("occurrence_id",current.str("occurrence_id"))
                     && a.is("initial_head_commit",current.str("initial_head_commit")) && a.is("source_commit",current.str("source_commit")));
             Obj workspace=state.rows("workspaces").stream().filter(w->w.is("assignment_id",id)).findFirst().orElseThrow();
             require(workspace.is("legacy_branch",current.get("branch"))
                     && workspace.is("workspace_id",a.str("workspace_id")));
             current.put("workspace_id",a.str("workspace_id"));
+            if (nativeIds.remove(id)) {
+                require(!reviewing && intake.policy().config().containsKey("pool"));
+                Obj attempt=single(state,"native_attempts","assignment",id);
+                Obj job=intake.policy().config().child("pool").child("jobs").child(a.str("node_id"));
+                require(attempt.is("project",intake.policy().project()) && attempt.is("sprint",sid)
+                        && attempt.is("artifact",workspace.str("artifact")) && attempt.is("git_head",workspace.str("head"))
+                        && attempt.is("git_branch",workspace.str("native_branch")) && attempt.is("git_cwd",workspace.str("cwd"))
+                        && attempt.is("git_cwd",NativePool.mapping(flow.graph(),flow.node(a.str("node_id")),job))
+                        && attempt.is("job",job.str("job")) && attempt.is("health_path",job.str("health_path")));
+                for (String limit:List.of("cpu_percent","memory_bytes","process_count","wall_time_seconds","max_attempts",
+                        "port","startup_seconds","backoff_seconds")) require(attempt.num(limit)==job.num(limit));
+                current.with("requires_native",true,"legacy_generation",attempt.str("generation"),"pinned_native_job",digest(job));
+            }
             if (reviewing) {
                 pending++;
                 decisions+=restoreReviews(state,archive,current,workspace);
@@ -102,6 +117,8 @@ record Cutover(Path source, Intake intake) {
                 current.put("artifact",workspace.str("artifact"));
             }
         }
+        require(nativeIds.isEmpty());
+        if (archive.get("scope_control")!=null) LegacyScopes.restore(flow,archive.child("scope_control"));
         require(archive.list("result_receipts").size()==pending && archive.list("transition_journal").size()==pending
                 && archive.list("review_assignments").size()==2*pending && archive.list("reviews").size()==decisions);
     }

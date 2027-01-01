@@ -165,7 +165,11 @@ record Intake(Policy policy, Authority.Tx tx) {
             actor(node.child("agent"),actors,phones);
             Obj w=node.child("workspace");
             valid(Set.of("read","write").contains(w.str("access")));
-            check(!w.containsKey("process"),422,"NATIVE_JOB_POLICY_REQUIRED");
+            if (w.containsKey("process")) {
+                check(policy.config().containsKey("pool") && policy.config().child("pool").child("jobs").containsKey(id),
+                        422,"NATIVE_JOB_POLICY_REQUIRED");
+                NativePool.mapping(graph,node,policy.config().child("pool").child("jobs").child(id));
+            }
             if (w.containsKey("git")) branch(git,w.child("git"));
             valid(Set.of("any_parent","all_parents").contains(node.opt("activation_policy","all_parents")));
             valid(Set.of("merge_no_ff","require_same_commit").contains(w.opt("join_strategy","require_same_commit")));

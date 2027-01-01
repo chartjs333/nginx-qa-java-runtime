@@ -545,6 +545,13 @@ public class ContractTest {
             ok(new String(g.blob(head,"collision.txt"),UTF_8).equals("both\n"));
         }
         git("checkout","-f","twin-evolution/"+scenario);
+        Obj process=obj("command",List.of("approved"),"cwd","src","environment",obj());
+        Obj mapped=node("build","2864","completed");
+        mapped.child("workspace").put("process",process);
+        Obj job=obj("process_sha256",digest(List.of(process,obj())));
+        ok(NativePool.mapping(graph(),mapped,job).equals("src"));
+        process.put("command",List.of("changed"));
+        fails(422,()->NativePool.mapping(graph(),mapped,job));
         Obj c=obj("members",obj(),"expires",0L,"epoch",0L);
         ok(Cluster.beat(c,"one","boot",1,obj()));
         ok(!Cluster.beat(c,"two","standby",2,obj()));
@@ -607,6 +614,28 @@ public class ContractTest {
         ok(dest.run(op).is("replay",true));
         Obj card=dest.run(tx->new AgentProtocol(new Policy(local),tx,builder).discover(query));
         ok(aid(card).equals(a.str("assignment_id")) && card.is("execution_authorized",false));
+        Obj effective=obj("tasks",List.of(obj("message","Inspect the frozen input")),"profile","Inspector");
+        Obj rule=obj("agent_id","build","agent_phone","2864","effective",effective);
+        Obj amendment=obj("amendment_id","change","effective_revision",1,"node_overrides",obj("build",rule));
+        Obj context=amendment.select("amendment_id","effective_revision").with("assignment_id",a.str("assignment_id"),
+                "agent_id","build","effective_scope_sha256",digest(effective),"ack_required",true);
+        Obj binding=context.copy().with("effective",effective,"effective_core",effective,"agent_phone","2864",
+                "issued",effective,"scope_context",context,"scope_context_sha256",digest(context));
+        Obj control=obj("schema_version",1,"active_amendment_id","change","effective_revision",1,
+                "amendments",List.of(amendment),"assignment_bindings",obj(a.str("assignment_id"),binding));
+        active.put("scope_control",control);
+        writePackage(pack,projectKey,state,active);
+        Authority governed=new Authority(tmp.resolve("governed"),local,true);
+        binding.put("scope_context_sha256",hash("invalid"));
+        writePackage(pack,projectKey,state,active);
+        fails(409,()->governed.run(op));
+        binding.put("scope_context_sha256",digest(context));
+        writePackage(pack,projectKey,state,active);
+        ok(governed.run(op).num("imported")==1);
+        Obj governedCard=governed.run(tx->new AgentProtocol(new Policy(local),tx,builder).discover(query));
+        ok(governedCard.child("effective_scope").is("requires_scope_ack",true));
+        ok(governedCard.child("active_task").is("message","Inspect the frozen input"));
+        active.remove("scope_control");
         Obj r=s.child("receipts").child(a.str("result_key"));
         String key=r.str("result_key"), artifact=r.str("artifact"), commit=r.str("result_commit");
         byte[] priorBundle=authority.run(tx->tx.read(artifact));

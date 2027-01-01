@@ -188,7 +188,7 @@ public final class Server implements AutoCloseable {
             if (post && p.length==3 && p[2].equals("handoff-failed")) return b.workflow().handoff(b.task(),body);
             if (post && p.length==3 && p[2].equals("amend-scope")) return agents.amend(b,body);
             if (post && p.length==3 && p[2].equals("result-bundle")) {
-                check(!b.task().containsKey("attempt"),409,"NATIVE_COLLECT_REQUIRED");
+                check(!b.task().containsKey("attempt") && !b.task().is("requires_native",true),409,"NATIVE_COLLECT_REQUIRED");
                 check(b.authorized(),409,"EXECUTION_NOT_AUTHORIZED");
                 return b.workflow().stage(b.task(),raw);
             }

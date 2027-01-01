@@ -16,6 +16,22 @@ import static qa.runtime.AgentProtocol.Binding;
 record NativePool(Obj cfg,Authority.Tx tx) {
     private static final Set<String> TERMINAL=Set.of("completed","failed","stopped");
     private static final Set<String> OPS=Set.of("prepare","launch","stop","status","collect");
+    // An exact, operator-approved mapping replaces a legacy process definition.
+    // No executable, argument or environment value is passed to the C++ worker.
+    static String mapping(Obj graph,Obj node,Obj job) {
+        Obj workspace=node.child("workspace");
+        if (!workspace.containsKey("process")) return ".";
+        Obj spec=workspace.child("process");
+        String cwd=spec.str("cwd");
+        check(job.is("process_sha256",digest(List.of(spec,graph.getOrDefault("process_policy",obj()))))
+                && !spec.list("command").isEmpty()
+                && spec.list("command").stream().allMatch(v->v instanceof String)
+                && spec.child("environment").isEmpty()
+                && (cwd.equals(".") || (cwd.matches("[A-Za-z0-9_][A-Za-z0-9_/.-]{0,126}") && !cwd.contains("..")
+                        && !cwd.contains("/.") && !cwd.contains("//") && !cwd.endsWith("/"))),
+                422,"NATIVE_JOB_MAPPING_CONFLICT");
+        return cwd;
+    }
     static String spec(Obj job,Binding b,String generation) {
         Obj a=b.task(), s=b.sprint();
         String branch=a.get("branch")==null?"native-read-"+hash(b.id()).substring(0,24):a.str("branch");
@@ -27,7 +43,7 @@ record NativePool(Obj cfg,Authority.Tx tx) {
         for (String key:List.of("cpu_percent","memory_bytes","process_count","wall_time_seconds","max_attempts","port"))
             fields.add(Long.toString(job.num(key)));
         fields.addAll(List.of(health,Long.toString(job.num("startup_seconds")),Long.toString(job.num("backoff_seconds")),
-                a.str("artifact"),a.str("initial_head_commit"),branch,"."));
+                a.str("artifact"),a.str("initial_head_commit"),branch,mapping(b.workflow().graph(),b.workflow().node(a.str("node_id")),job)));
         return String.join(" ",fields);
     }
     private Obj request(String command) throws Exception {
@@ -108,6 +124,7 @@ record NativePool(Obj cfg,Authority.Tx tx) {
         check(OPS.contains(op) && a.is("kind","assignment") && b.authorized(),409,"NATIVE_NOT_AUTHORIZED");
         check(cfg.child("jobs").containsKey(a.str("node_id")),409,"NATIVE_JOB_NOT_ALLOWED");
         Obj job=cfg.child("jobs").child(a.str("node_id"));
+        check(!a.containsKey("pinned_native_job") || a.is("pinned_native_job",digest(job)),409,"NATIVE_POLICY_CHANGED");
         List<String> identity=new ArrayList<>(List.of(tx.state.str("authority"),tx.state.str("epoch"),
                 b.workflow().sid(),b.id(),a.str("artifact")));
         if (a.containsKey("placement") && a.child("placement").containsKey("lease_id"))

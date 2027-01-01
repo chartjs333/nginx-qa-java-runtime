@@ -10,11 +10,17 @@ done
 g++ -std=c++17 -O2 -static tests/native_job.cpp -o "$d/jobs/check"
 printf 'check\t1\t/jobs/check\n' > "$d/jobs.tsv"
 cp -R examples/task "$d/private/task"
+process='{"command":["diagnostic-check"],"cwd":".","environment":{}}'
+manifest="$d/private/task/orchestration/sprint.json"
+jq --argjson spec "$process" '.nodes[0].workspace.process=$spec' "$manifest" > "$d/graph"
+mv "$d/graph" "$manifest"
+mapping=$(printf '[%s,{}]' "$process" | sha256sum | cut -d' ' -f1)
 git -C "$d/private/task" init -b main
 git -C "$d/private/task" add .
 git -C "$d/private/task" -c user.name=CI -c user.email=ci@localhost commit -qm initial
 git clone --bare "$d/private/task" "$d/private/mirror"
 job='{"job":"check","cpu_percent":50,"memory_bytes":268435456,"process_count":64,"wall_time_seconds":90,"max_attempts":1,"port":8123,"health_path":"/live","startup_seconds":30,"backoff_seconds":1,"auto":true}'
+job=$(jq -c --arg value "$mapping" '.process_sha256=$value' <<< "$job")
 docker run --rm -u 0 -v "$d:/ci" --entrypoint sh qa-java:test -ec '
   cd /ci
   chown -R 10001:10001 private pool-state pool-control
