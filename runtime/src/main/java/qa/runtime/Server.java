@@ -1,4 +1,5 @@
 package qa.runtime;
+import qa.git.Git;
 
 import java.util.*;
 import static qa.protocol.Json.*;
@@ -209,6 +210,9 @@ public final class Server implements AutoCloseable {
         Obj files=obj();
         try (Git git=new Git()) {
             check(git.load(w.tx().read(r.str("artifact")),base,false).equals(head),409,"NATIVE_SOURCE_MISMATCH");
+            var allowed=new HashSet<String>();
+            for (Object path:repo.list("proof_files")) if (!repo.list("proof_inputs").contains(path)) allowed.add((String)path);
+            git.allowOnly(base,head,allowed);
             for (Object item:repo.list("proof_files")) {
                 String path=(String)item;
                 byte[] blob=git.blob(head,path);

@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "sprint_type": "managed_workspace_v1",
+  "git_address": "https://example.invalid/team/demo.git",
+  "git": {
+    "source_ref": "refs/heads/main",
+    "expected_source_commit": null,
+    "assigned_branch": "agent/demo",
+    "existing_branch_policy": "create"
+  },
+  "execution": {
+    "mode": "sequential",
+    "start_node": "build",
+    "required_approvals": 2,
+    "max_rework_cycles": 3,
+    "reviewers": [
+      {
+        "id": "audit",
+        "name": "Audit",
+        "phone": "2891",
+        "git_branch": "review/a",
+        "tasks": [
+          {
+            "task_id": "A",
+            "queue": "tester-all",
+            "message": "Verify that output.txt contains the uppercase input including the final newline."
+          }
+        ]
+      },
+      {
+        "id": "integrity",
+        "name": "Integrity",
+        "phone": "2892",
+        "git_branch": "review/b",
+        "tasks": [
+          {
+            "task_id": "B",
+            "queue": "tester-all",
+            "message": "Reject if any file other than output.txt changed from the pinned base."
+          }
+        ]
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "id": "build",
+      "agent": {
+        "id": "builder",
+        "name": "Builder",
+        "phone": "2864"
+      },
+      "tasks": [
+        {
+          "task_id": "BUILD-1",
+          "queue": "worker-all",
+          "message": "Read input.txt and commit the uppercase version in output.txt."
+        }
+      ],
+      "workspace": {
+        "access": "write"
+      },
+      "transitions": {
+        "DONE": "completed"
+      }
+    },
+    {
+      "id": "continuity",
+      "agent": {
+        "id": "coordinator",
+        "name": "Coordinator",
+        "phone": "2860"
+      },
+      "tasks": [
+        {
+          "task_id": "COORD-1",
+          "queue": "consultant-all",
+          "message": "Review the exact suspended assignment and block external issues."
+        }
+      ],
+      "workspace": {
+        "access": "read"
+      },
+      "activation_policy": "any_parent",
+      "transitions": {
+        "RESUME": "build",
+        "BLOCKED_EXTERNAL": "blocked"
+      }
+    },
+    {
+      "id": "completed",
+      "type": "terminal",
+      "status": "DONE",
+      "message": "Completed"
+    },
+    {
+      "id": "blocked",
+      "type": "terminal",
+      "status": "BLOCKED_EXTERNAL",
+      "message": "External intervention required"
+    }
+  ],
+  "coordinator": {
+    "node_id": "continuity",
+    "routes": {
+      "STOP": "continuity",
+      "NEED_DECISION": "continuity"
+    }
+  },
+  "files": [
+    {
+      "path": "input.txt",
+      "sha256": "dc3d4277c40a080b5f5f2cad371625fbb56d4eca7c0c31c587bc1185e75842ba"
+    }
+  ]
+}

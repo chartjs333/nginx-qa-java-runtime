@@ -1,4 +1,5 @@
 package qa.runtime;
+import qa.git.Git;
 
 import java.util.*;
 import static qa.protocol.Json.*;

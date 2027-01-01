@@ -1,4 +1,5 @@
 package qa.runtime;
+import qa.git.Git;
 
 import qa.game.TwinClient;
 import java.nio.file.*;
@@ -132,7 +133,7 @@ public class ContractTest {
         git("checkout","--detach","-f",start);
         Files.write(git.resolve(result),bytes(marker));
         Files.write(git.resolve(report),bytes(calculation));
-        Files.writeString(git.resolve(file),value);
+        if (file!=null) Files.writeString(git.resolve(file),value);
         git("add","."); git("commit","--allow-empty","-m","candidate");
         Path f=tmp.resolve("out-"+UUID.randomUUID()+".bundle");
         git("bundle","create",f.toString(),"HEAD");
@@ -204,7 +205,7 @@ public class ContractTest {
         Obj identity=call(200,DISCOVER,builder,query);
         ok(identity.is("execution_authorized",true));
         ok(sha(http(assignment+"/input-bundle",builder,null).body()).equals(c.child("workspace").str("artifact")));
-        String head=candidate(base,"change","first");
+        String head=candidate(base,null,"first");
         call(403,assignment+"/result-bundle",null,bundle);
         call(409,assignment+"/result-bundle",operator,new byte[]{1,2,3});
         Obj body=stage(c,head);
@@ -223,7 +224,7 @@ public class ContractTest {
         call(409,submitPath(b),reviewB,obj("assignment_id",aid(b),"status","APPROVE"));
         Obj rework=claim(builder);
         ok(!aid(rework).equals(aid(c)) && rework.child("assignment").is("initial_head_commit",head));
-        String improved=candidate(head,"change","fixed");
+        String improved=candidate(head,null,"fixed");
         Obj second=stage(rework,improved);
         call(200,submitPath(rework),builder,second);
         approve(reviewA);
@@ -356,6 +357,7 @@ public class ContractTest {
         System.out.println("PASS parallel parents, no-ff integration, isolated verification and read-only join");
     }
     void nativePool(String executable) throws Exception {
+        config.child("repositories").child("evolution").put("path",git.toString());
         Path dir=Files.createDirectories(tmp.resolve("pool"));
         Path socket=Path.of("build","ipc-"+UUID.randomUUID());
         var pb=new ProcessBuilder(executable).inheritIO();
@@ -433,6 +435,44 @@ public class ContractTest {
         ok(aid(card).equals(a.str("assignment_id")) && card.is("execution_authorized",false));
         System.out.println("PASS cutover fixture, checkpoint tamper, replay and fresh delivery");
     }
+    void publisher() throws Exception {
+        git("checkout","-f","twin-evolution/"+scenario);
+        git("checkout","-b","evolution-template");
+        git("rm",task);
+        Files.writeString(git.resolve("contract.txt"),"fixture");
+        Obj graph=graph();
+        graph.put("files",List.of(obj("path","contract.txt","sha256",hash("fixture"))));
+        graph.child("git").put("source_ref","refs/heads/evolution-template");
+        source(graph);
+        Path remote=tmp.resolve("tasks.git");
+        git("clone","--bare",git.toString(),remote.toString());
+        config.child("repositories").child("evolution").put("path",remote.toString());
+        boot(false);
+        try (TwinClient twin=new TwinClient(URI.create(origin),project,game)) {
+            Obj first=obj("scenario",hash("stage-1"),"request_sha256",hash("proposal-1"),"graph",obj("stage",1L));
+            fails(409,()->twin.publishAndSubmit("evolution",remote,"refs/heads/evolution-template",hash("bad"),first));
+            for (int stage=1;stage<=9;stage++) {
+                Obj expected=obj("scenario",hash("stage-"+stage),"request_sha256",hash("proposal-"+stage),
+                        "graph",obj("stage",(long)stage));
+                Obj binding=twin.publishAndSubmit("evolution",remote,"refs/heads/evolution-template",base,expected);
+                if (stage==1) ok(twin.publishAndSubmit("evolution",remote,"refs/heads/evolution-template",base,first).equals(binding));
+                Obj work=claim(builder);
+                String input=root+"assignments/"+aid(work)+"/input-bundle";
+                byte[] source=http(input,builder,null).body();
+                try (var isolated=new Git()) {
+                    String start=isolated.load(source,binding.str("source_commit"),true);
+                    ok(expected.equals(parse(isolated.blob(start,task))));
+                    String head=isolated.commitFiles(start,Map.of(result,bytes(expected),report,bytes(calculation)));
+                    bundle=isolated.export();
+                    call(200,submitPath(work),builder,stage(work,head));
+                    approve(reviewA);
+                    approve(reviewB);
+                    ok(twin.verify(binding,expected,calculation).is("commit",head));
+                }
+            }
+        }
+        System.out.println("PASS game client publishes and verifies nine synthetic Git task fixtures");
+    }
     public static void main(String[] args) throws Exception {
         var t=new ContractTest();
         try {
@@ -440,6 +480,7 @@ public class ContractTest {
             t.migration();
             t.sequence();
             t.parallel();
+            t.publisher();
             if (System.getenv("QA_POOL_TEST")!=null) t.nativePool(System.getenv("QA_POOL_TEST"));
             System.out.println("PASS "+checks.get()+" checks");
         } finally {
