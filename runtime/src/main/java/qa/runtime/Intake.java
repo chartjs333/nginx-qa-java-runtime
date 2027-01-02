@@ -101,6 +101,7 @@ record Intake(Policy policy, Authority.Tx tx) {
             check(sprints().records().stream().noneMatch(s->s.is("status","active")),409,"PROJECT_ALREADY_ACTIVE");
             check(Policy.canonical(policy.repo(r.str("repository_id")).str("address")).equals(r.str("remote")),409,"REMOTE_CHANGED");
             tx.read(r.str("artifact"));
+            HumanFlow.validate(r.child("graph"),policy.config(),r.str("remote"));
             Obj s=obj("project_id",policy.project(),"sprint_id",sid,"identity",ident,"remote",r.str("remote"),
                     "coordinated_rework",policy.config().is("coordinated_rework",true),"graph",r.child("graph"),"entries",r.child("entries"),"graph_revision",1L,"repairs",obj(),"artifact",r.str("artifact"),"status","active","assignments",obj(),
                     "tokens",obj(),"receipts",obj(),"events",new ArrayList<>(),"blockers",new ArrayList<>());
@@ -193,6 +194,7 @@ record Intake(Policy policy, Authority.Tx tx) {
         }
         valid(!terminals.isEmpty() && ids.containsAll(targets));
         for (String start:starts(execution)) valid(ids.contains(start) && !terminals.contains(start) && !start.equals(c));
+        HumanFlow.validate(graph,policy.config(),remote);
         Set<String> paths=new HashSet<>();
         valid(!graph.list("files").isEmpty());
         for (Obj file:graph.rows("files")) {

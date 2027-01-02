@@ -25,6 +25,7 @@ record GraphRepair(Intake intake,Obj s) {
         }
         check(s.is("status","active") && s.num("graph_revision")==rev,409,"GRAPH_REVISION_CONFLICT");
         check(s.child("identity").is("commit",head),409,"REPAIR_SOURCE_UNAVAILABLE");
+        check(s.child("assignments").records().stream().noneMatch(a->a.is("status","waiting_human")),409,"HUMAN_DECISION_PENDING");
         Obj original=s.child("graph"), candidate=original.copy();
         Set<String> locked=new HashSet<>();
         locked.add(original.child("coordinator").str("node_id"));

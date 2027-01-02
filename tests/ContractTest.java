@@ -20,7 +20,8 @@ public class ContractTest {
             coordinator=random(), publisher=random(), launcher="seq."+random(), verifier=random(), extra=random();
     final Path tmp, git, data;
     final Obj config;
-    final String project="9002", root="/api/v1/projects/9002/", address="https://twin-local.invalid/synthetic/evolution.git";
+    String projectNumber() { return "9002"; }
+    final String project=projectNumber(), root="/api/v1/projects/"+project+"/", address="https://twin-local.invalid/synthetic/evolution.git";
     final String scenario=hash("test-scenario"), ref="refs/heads/twin-evolution/"+scenario;
     final String manifest="orchestration/sprint.json",task="twin-evolution-task.json",result="twin-evolution-result.json",
             report="twin-physiology-result.json";
@@ -766,6 +767,7 @@ public class ContractTest {
         var t=new ContractTest();
         try {
             if (System.getenv("QA_TEST_RESOLVER")!=null) { t.modelConflict(); return; }
+            HumanCourse.checks();
             t.gitConflict();
             t.course();
             transitionJournal();

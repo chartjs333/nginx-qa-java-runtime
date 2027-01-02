@@ -20,13 +20,20 @@ public final class Server implements AutoCloseable {
     private final Cluster cluster;
     private final Authority authority;
     private final Policy policy;
+    final HumanHttp humans;
 
     Server(Policy policy,Authority authority,int port) throws IOException {
+        this(policy,authority,port,null);
+    }
+    Server(Policy policy,Authority authority,int port,HumanGateway gateway) throws IOException {
         this.policy=policy; this.authority=authority;
         http=HttpServer.create(new InetSocketAddress("127.0.0.1",port),128);
         http.setExecutor(executor);
         http.createContext("/",this::handle);
         cluster=policy.config().containsKey("cluster")?new Cluster(policy,authority):null;
+        try {
+            humans=policy.config().containsKey("humans") ? new HumanHttp(authority,policy,gateway) : null;
+        } catch (IOException|RuntimeException e) { http.stop(0); executor.close(); throw e; }
         http.start();
         verifier=policy.config().containsKey("verification_jobs")?
                 executor.submit(new VerificationJobs(authority,policy.config().child("verification_jobs"))::loop):null;
@@ -38,6 +45,7 @@ public final class Server implements AutoCloseable {
         if (verifier!=null) verifier.cancel(true);
         if (redis!=null) redis.cancel(true);
         if (reconciler!=null) reconciler.cancel(true);
+        if (humans!=null) humans.close();
         http.stop(1); executor.close();
     }
     private void poll() {
@@ -250,7 +258,7 @@ public final class Server implements AutoCloseable {
             Obj s=intake.sprint(p[1]);
             return s.select("sprint_id","status","legacy_status","checkpoint_count","graph_revision","identity","blockers","tokens","events","receipts","publications")
                     .with("assignments",s.child("assignments").records().stream().map(a->a.select("assignment_id","kind",
-                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement","fenced_attempts")).toList());
+                            "status","phone","node_id","result_key","result_commit","decision","artifact","verification","feedback","attempt","staged","placement","fenced_attempts","human_task","human_verdict")).toList());
         }
         throw new Fault(404,"ROUTE_NOT_FOUND");
     }

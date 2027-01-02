@@ -19,6 +19,13 @@
     "git_address": {"type": "string", "minLength": 1},
     "git": {"$ref": "#/$defs/repositoryPolicy"},
     "execution": {"$ref": "#/$defs/execution"},
+    "human_policy": {
+      "type": "object", "additionalProperties": false, "required": ["version","rules"],
+      "properties": {
+        "version": {"const": 1},
+        "rules": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/humanRule"}}
+      }
+    },
     "nodes": {
       "type": "array",
       "minItems": 2,
@@ -40,6 +47,34 @@
   },
   "additionalProperties": true,
   "$defs": {
+    "humanId": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
+    "humanRule": {
+      "type": "object", "additionalProperties": false, "required": ["node_id","role","mode"],
+      "properties": {
+        "node_id": {"$ref": "#/$defs/humanId"},
+        "role": {"enum": ["ARBITER","EXECUTOR","REVIEWER","COORDINATOR","VALIDATOR"]},
+        "mode": {"enum": ["HUMAN","HYBRID","AUTOMATED"]},
+        "case_id": {"$ref": "#/$defs/humanId"},
+        "agent_id": {"$ref": "#/$defs/humanId"},
+        "qualification": {"$ref": "#/$defs/humanId"},
+        "blind": {"type": "boolean"},
+        "channels": {"type": "array","minItems": 1,"uniqueItems": true,"items": {"enum": ["EMAIL","PUSH"]}},
+        "deadline_seconds": {"type": "integer","minimum": 1,"maximum": 31536000},
+        "reminder_seconds": {"type": "integer","minimum": 0},
+        "max_reassignments": {"type": "integer","minimum": 0,"maximum": 10},
+        "reviewer_index": {"enum": [1,2]},
+        "threshold": {"type": "integer","minimum": 1},
+        "budget": {"type": "integer","minimum": 1,"maximum": 10}
+      },
+      "if": {"properties": {"mode": {"enum": ["HUMAN","HYBRID"]}}},
+      "then": {
+        "required": ["case_id","qualification","blind","channels","deadline_seconds","reminder_seconds","max_reassignments"],
+        "allOf": [
+          {"if": {"properties": {"role": {"const": "REVIEWER"}}}, "then": {"required": ["reviewer_index"]}},
+          {"if": {"properties": {"role": {"const": "ARBITER"}}}, "then": {"required": ["threshold","budget"],"properties": {"mode": {"const": "HUMAN"}}}}
+        ]
+      }
+    },
     "nodeId": {
       "type": "string",
       "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9_-])?$"

@@ -12,9 +12,19 @@
     },
     "status": {"enum": ["APPROVE", "REJECT"]},
     "feedback": {"type": "string"},
+    "objection": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "id", "evidence_sha256"],
+      "properties": {
+        "kind": {"const": "CONTENT"},
+        "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,80}$"},
+        "evidence_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    },
     "scope_context": {"type": "object", "description": "Exact reviewer-assignment scope context; an ACK on the source task is not a reviewer ACK."}
   },
   "allOf": [
+    {"if": {"required": ["objection"]}, "then": {"properties": {"status": {"const": "REJECT"}}}},
     {
       "if": {
         "properties": {"status": {"const": "REJECT"}},

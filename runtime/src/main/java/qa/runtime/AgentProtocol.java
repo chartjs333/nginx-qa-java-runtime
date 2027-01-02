@@ -178,7 +178,7 @@ record AgentProtocol(Policy policy, Authority.Tx tx,String secret) {
         Obj assignment=a.select("assignment_id","source_assignment_id","node_id","occurrence_id","workspace_id","status",
                 "source_commit","initial_head_commit","artifact","agent_id","graph_revision","migration_state","rework_cycle","feedback",
                 "result_key","result_commit","reviewer_id","reviewer_phone","reviewer_index","decision","coordinator_id",
-                "reason_code","failed_assignment_id","failed_node","source_result_keys","rejected_result_key");
+                "reason_code","failed_assignment_id","failed_node","source_result_keys","rejected_result_key","human_verdict","arbitration");
         Obj reply=obj("managed",true,"project_id",policy.project(),"sprint_id",b.workflow.sid(),"assignment",assignment,
                 "assignment_kind",a.str("kind"),"identity_kind",a.str("kind"),"assignment_mode","sequential",
                 "execution_authorized",b.authorized(),"delivery_acknowledged",b.acked());

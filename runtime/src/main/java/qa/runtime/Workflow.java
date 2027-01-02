@@ -29,8 +29,9 @@ record Workflow(Authority.Tx tx, Obj s) {
                     entry==null?s.str("artifact"):entry.str("artifact"),null,null);
         }
         event("SPRINT_ACTIVATED",sid());
+        if (graph().containsKey("human_policy")) finish();
     }
-    private void create(String id,List<Obj> inputs,String head,String artifact,Obj previous,String feedback) {
+    void create(String id,List<Obj> inputs,String head,String artifact,Obj previous,String feedback) {
         Obj node=node(id), w=node.child("workspace"), actor=node.child("agent");
         String branch=w.is("access","write") ? (w.containsKey("git")?w:graph()).child("git").str("assigned_branch") : null;
         List<String> tokens=inputs.stream().map(t->t.str("token_id")).toList();
@@ -45,7 +46,7 @@ record Workflow(Authority.Tx tx, Obj s) {
                 previous==null?"accepted_result":"rework_result",Long.toString(cycle),String.join(",",keys));
         check(!assignments().containsKey(aid),409,"ASSIGNMENT_CONFLICT");
         if (branch!=null) for (Obj live:assignments().records()) {
-            if (live.is("status","active") || live.is("status","reviews_pending"))
+            if (live.is("status","active") || live.is("status","reviews_pending") || live.is("status","waiting_human"))
                 check(!branch.equalsIgnoreCase((String)live.get("branch")),409,"BRANCH_LEASE_CONFLICT");
         }
         String wid="workspace-"+hash(String.join("\0",s.str("project_id"),sid(),id,aid));
@@ -55,10 +56,14 @@ record Workflow(Authority.Tx tx, Obj s) {
                 "graph_revision",revision,"rework_cycle",cycle,"source_result_keys",keys,"migration_state","awaiting_job");
         if (w.containsKey("process")) a.put("requires_native",true);
         if (feedback!=null) a.put("feedback",feedback);
+        if (previous!=null && previous.containsKey("human_verdict") && previous.containsKey("result_key")
+                && previous.child("human_verdict").containsKey("objection"))
+            a.put("arbitration",previous.child("human_verdict"));
         assignments().put(aid,a);
         LegacyScopes.bind(this,a);
         for (Obj t:inputs) t.with("status","consumed","consumed_by_occurrence_id",occurrence);
         event("ASSIGNMENT_CREATED",aid);
+        HumanFlow.gate(this,a,"EXECUTOR");
     }
     Obj stage(Obj a,byte[] bundle) throws Exception {
         check(a.is("kind","assignment") && a.is("status","active") && s.is("status","active"),409,"STALE_ASSIGNMENT");
@@ -108,15 +113,18 @@ record Workflow(Authority.Tx tx, Obj s) {
             coordinator(a,outcome);
             return obj("assignment_id",aid,"status","RECOVERY_PENDING","deduplicated",false);
         }
+        if (a.containsKey("arbitration") && a.get("branch")!=null)
+            check(!head.equals(a.str("initial_head_commit")),409,"NEW_REVISION_REQUIRED");
         check(node(a.str("node_id")).child("transitions").containsKey(outcome),409,"RESULT_CONFLICT");
         check(a.containsKey("staged") && a.child("staged").is("head",head),409,"RESULT_COMMIT_NOT_FOUND");
         String key="result-"+digest(List.of(aid,outcome,head)), artifact=a.child("staged").str("artifact");
         tx.read(artifact);
         Obj receipt=obj("assignment_id",aid,"result_key",key,"result_commit",head,"from_commit",b.str("from_commit"),
                 "artifact",artifact,"outcome",outcome,"request_fingerprint",digest(b),"accepted_at",tx.now);
+        if (graph().containsKey("human_policy")) receipt.put("summary",b.str("result"));
         receipts().put(key,receipt);
         a.with("status","reviews_pending","result_key",key);
-        reviewers(receipt);
+        if (!HumanFlow.gate(this,a,"VALIDATOR")) reviewers(receipt);
         event("RESULT_ACCEPTED",key);
         return receipt.select("assignment_id","result_key","outcome","result_commit").with("status","REVIEWS_PENDING","deduplicated",false);
     }
@@ -129,18 +137,27 @@ record Workflow(Authority.Tx tx, Obj s) {
                     "phone",r.str("phone"),"reviewer_phone",r.str("phone"),"status","active","decision",null);
             assignments().put(id,task);
             LegacyScopes.bind(this,task);
+            if (assignments().child(receipt.str("assignment_id")).is("kind","assignment"))
+                HumanFlow.gate(this,task,"REVIEWER");
+            if (assignments().child(receipt.str("assignment_id")).is("status","stopped")) break;
         }
     }
     List<Obj> peers(String key) {
         return assignments().records().stream().filter(t->t.is("kind","review") && t.is("result_key",key)).toList();
     }
     Obj review(Obj a,Obj b) throws Exception {
-        b.only("assignment_id","status","feedback","scope_context");
+        if (graph().containsKey("human_policy"))
+            b.only("assignment_id","status","feedback","scope_context","objection");
+        else b.only("assignment_id","status","feedback","scope_context");
         String key=a.str("result_key"), decision=b.str("status");
         boolean reject=decision.equals("REJECT");
         valid(reject || decision.equals("APPROVE"));
         valid(!b.containsKey("feedback") || b.get("feedback") instanceof String);
         if (reject) b.str("feedback");
+        if (b.containsKey("objection")) {
+            valid(reject);
+            HumanFlow.objection(b.child("objection"));
+        }
         Obj receipt=receipts().child(key);
         Obj source=assignments().child(a.str("source_assignment_id"));
         check(source.is("status","reviews_pending") && source.is("result_key",key)
@@ -150,10 +167,15 @@ record Workflow(Authority.Tx tx, Obj s) {
         event("REVIEW_"+decision,a.str("assignment_id"));
         List<Obj> peers=peers(key);
         if (reject) {
-            for (Obj p:peers) if (p.is("status","active")) p.put("status","cancelled");
+            for (Obj p:peers) if (p.is("status","active") || p.is("status","waiting_human")) {
+                HumanFlow.retire(tx,p);
+                p.put("status","cancelled");
+            }
             source.put("status","rejected");
             if (source.is("kind","integration")) {
                 block("INTEGRATION_REJECTED",source.str("node_id"),source.list("tokens"));
+            } else if (HumanFlow.dispute(this,source,a,b)) {
+                // A durable human task or an explicit blocker owns this occurrence.
             } else if (source.num("rework_cycle")>=execution().num("max_rework_cycles")) {
                 block("REWORK_LIMIT_EXCEEDED",source.str("node_id"),List.of());
             } else if (s.is("coordinated_rework",true)) {
@@ -170,7 +192,7 @@ record Workflow(Authority.Tx tx, Obj s) {
             } else transition(source,receipt);
         }
         return a.select("assignment_id","source_assignment_id","result_key","decision").with("deduplicated",false,
-                "status",source.is("status","suspended")?"RECOVERY_PENDING":reject?"REWORK_ENQUEUED":"REVIEW_ACCEPTED");
+                "status",source.is("status","waiting_human")?"NEED_DECISION":source.is("status","suspended")?"RECOVERY_PENDING":reject?"REWORK_ENQUEUED":"REVIEW_ACCEPTED");
     }
     private void transition(Obj a,Obj r) throws Exception {
         String id=a.str("node_id"), target=node(id).child("transitions").str(r.str("outcome"));
@@ -182,7 +204,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         event("TRANSITION_APPROVED",tid);
         if (!terminal) join(target);
     }
-    private void block(String reason,String target,List<?> ids) {
+    void block(String reason,String target,List<?> ids) {
         s.list("blockers").add(obj("reason",reason,"target",target,"tokens",ids));
         event(reason,target);
     }
@@ -287,6 +309,7 @@ record Workflow(Authority.Tx tx, Obj s) {
         if (reason.equals("REVIEW_REJECTED")) context.put("rejected_result_key",a.str("result_key"));
         if (reason.equals("HANDOFF_DELIVERY_FAILED")) context.put("result_key",a.list("source_result_keys").getFirst());
         event("COORDINATOR_REQUIRED",id);
+        HumanFlow.gate(this,context,"COORDINATOR");
         return context;
     }
     private Obj recover(Obj a,Obj b,Intake intake) throws Exception {
@@ -335,8 +358,8 @@ record Workflow(Authority.Tx tx, Obj s) {
         event("RECOVERY_COMPLETED",rid);
         return obj("recovery_id",rid,"status","RECOVERY_COMPLETED","action",action,"deduplicated",false);
     }
-    private void finish() {
-        if (assignments().records().stream().anyMatch(a->Set.of("active","reviews_pending","verification_pending").contains(a.str("status")))) return;
+    void finish() {
+        if (assignments().records().stream().anyMatch(a->Set.of("active","reviews_pending","verification_pending","waiting_human").contains(a.str("status")))) return;
         if (s.child("tokens").records().stream().anyMatch(t->Set.of("available","held").contains(t.str("status")))) return;
         List<String> finals=s.child("tokens").records().stream().filter(t->t.is("status","terminal"))
                 .map(t->node(t.str("target_node_id")).str("status")).toList();

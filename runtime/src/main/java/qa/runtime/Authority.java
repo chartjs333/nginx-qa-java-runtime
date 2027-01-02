@@ -19,10 +19,12 @@ final class Authority {
     private final String project, identity, jdbc;
     private final Properties db=new Properties();
     private final long quota;
+    private final Obj humanConfig;
 
     interface Mutation<T> { T apply(Tx tx) throws Exception; }
 
     Authority(Path dir, Obj config, boolean initialize) throws Exception {
+        humanConfig=(Obj)config.get("humans");
         project=config.str("project");
         identity=UUID.fromString(config.str("authority")).toString();
         quota=config.containsKey("quota_bytes") ? config.num("quota_bytes") : 1L<<30;
@@ -130,6 +132,10 @@ final class Authority {
     final class Tx {
         final Obj state;
         final long now;
+        Obj humanConfig() {
+            check(humanConfig!=null,409,"HUMAN_SERVICE_DISABLED");
+            return humanConfig;
+        }
         private final Connection c;
         private final String original;
         Tx(Obj state,Connection c,long now) {
@@ -213,6 +219,13 @@ final class Authority {
             state.clear();
             state.putAll(old);
             state.remove("cluster");
+            if (state.containsKey("humans")) {
+                var h=state.child("humans");
+                h.child("sessions").clear();
+                h.child("invitations").clear();
+                h.child("devices").clear();
+                h.child("outbox").clear();
+            }
             state.put("epoch",UUID.randomUUID().toString());
             for (Obj sprint : state.child("sprints").records()) {
                 sprint.remove("launcher_lease");

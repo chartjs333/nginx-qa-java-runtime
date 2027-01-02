@@ -27,6 +27,11 @@ class Build {
         Path base=out.resolve(dir);
         try (var target=new JarOutputStream(Files.newOutputStream(out.resolve(dir+".jar")),manifest);
              var files=Files.walk(base)) {
+            if (dir.equals("runtime")) {
+                target.putNextEntry(new JarEntry("human-agent-v1.openapi.json"));
+                Files.copy(Path.of("schemas/human-agent-v1.openapi.json"),target);
+                target.closeEntry();
+            }
             for (Path f:files.filter(Files::isRegularFile).sorted().toList()) {
                 target.putNextEntry(new JarEntry(base.relativize(f).toString().replace('\\','/')));
                 Files.copy(f,target);
@@ -41,8 +46,9 @@ class Build {
         jar("runtime","qa.runtime.Server");
         jar("game-client",null);
         jar("agent-client",null);
-        if (args.length>0 && args[0].equals("test")) {
+        if (args.length>0 && Set.of("test","course").contains(args[0])) {
             compile("tests","protocol","git-support","runtime","agent-client","game-client","tests");
+            if (args[0].equals("course")) return;
             String cp=out.resolve("tests")+File.pathSeparator+System.getenv().getOrDefault("QA_PG_JAR","build/none");
             int code=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                     "-Djava.io.tmpdir="+out.toAbsolutePath(),"-ea","-cp",cp,"qa.runtime.ContractTest").inheritIO().start().waitFor();

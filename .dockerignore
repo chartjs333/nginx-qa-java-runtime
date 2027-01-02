@@ -10,3 +10,6 @@
 !game-client/**
 !agent-client/
 !agent-client/**
+
+!schemas/
+!schemas/human-agent-v1.openapi.json

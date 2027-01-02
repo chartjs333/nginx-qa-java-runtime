@@ -1,6 +1,7 @@
 FROM eclipse-temurin:25-jdk AS builder
 WORKDIR /src
 COPY Build.java .
+COPY schemas/human-agent-v1.openapi.json schemas/
 COPY protocol protocol
 COPY git-support git-support
 COPY runtime runtime
