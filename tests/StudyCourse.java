@@ -14,7 +14,8 @@ public final class StudyCourse implements AutoCloseable {
     private String caseId;
     public StudyCourse(Path web) throws Exception {
         t=HumanCourse.isolated();
-        if (web!=null) t.config.child("humans").put("web_root",web.toAbsolutePath().toString());
+        if (web!=null) t.config.child("humans").with("web_root",web.toAbsolutePath().toString(),
+            "port",Integer.getInteger("study.test.port",0));
         t.config.put("study_sha256",hash(reader));
     }
     public void close() throws java.io.IOException { t.close(); }
@@ -30,11 +31,13 @@ public final class StudyCourse implements AutoCloseable {
         graph.child("execution").put("start_node",node);
         graph.rows("nodes").getFirst().put("id",node);
         graph.rows("nodes").get(1).child("transitions").put("RESUME",node);
-        Obj rule=t.arbitration().with("case_id",caseId,"node_id",node,"threshold",trigger.num("threshold"),
+        Obj rule=t.arbitration().with("case_id",caseId,"node_id",node,"qualification",trigger.opt("qualification","demo"),"threshold",trigger.num("threshold"),
             "budget",trigger.num("budget"));
         t.start(graph,rule);
         for (int i=0;i<rule.num("threshold");i++) {
-            Obj r=t.work(caseId+"-"+i);
+            Obj worker=t.claim(t.builder);
+            String head=t.candidate(worker.child("assignment").str("initial_head_commit"),"revision.txt",caseId+"-"+i);
+            Obj r=t.call(200,t.submitPath(worker),t.builder,t.stage(worker,head).with("result","Study candidate "+caseId));
             t.firstKey=r.str("result_key"); t.firstHead=r.str("result_commit");
             Obj review=t.claim(t.reviewA);
             t.call(200,t.submitPath(review),t.reviewA,obj("assignment_id",t.aid(review),"status","REJECT",
