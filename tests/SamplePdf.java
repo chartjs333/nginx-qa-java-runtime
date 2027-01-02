@@ -6,8 +6,9 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 /** Fixed ASCII-only fixture, no disk access and no user-controlled text. */
 final class SamplePdf {
     static final String LABEL="SYNTHETIC SAMPLE 01 - LABEL BLUE";
-    static byte[] render() {
-        String content="BT /F1 16 Tf 48 710 Td ("+LABEL+") Tj ET\n";
+    static byte[] render() { return render(LABEL); }
+    static byte[] render(String label) {
+        String content="BT /F1 16 Tf 48 710 Td ("+label+") Tj ET\n";
         var parts=List.of("<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",

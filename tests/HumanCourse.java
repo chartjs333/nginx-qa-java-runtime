@@ -21,7 +21,7 @@ public final class HumanCourse extends ContractTest implements AutoCloseable,Hum
     public void authenticate(Obj input) {
         check(input.str("email").endsWith("@example.invalid") && input.is("proof","MOCK") && input.is("mfa_code","TEST"),401,"MFA_REQUIRED");
     }
-    public byte[] material(String digest) { return corrupt?new byte[0]:pdf; }
+    public byte[] material(String digest) { return corrupt?new byte[0]:digest.equals(sha(pdf))?pdf:SamplePdf.render("SECOND SYNTHETIC EXCERPT"); }
     public void send(Obj envelope) { messages.add(envelope); }
     HumanCourse(Path web) throws Exception {
         Obj doc=obj("instructions","Resolve the discrepancy in the synthetic catalogue. Cite the source page.",
@@ -160,8 +160,221 @@ public final class HumanCourse extends ContractTest implements AutoCloseable,Hum
         resume();
         ok(r.equals(api(200,path+"/receipt",token,null,null)));
     }
+    static HumanCourse isolated() throws Exception {
+        HumanCourse t=new HumanCourse(null);
+        t.config.remove("jdbc");
+        return t;
+    }
+    Obj vote(String name,String role,String action) throws Exception {
+        String token=login(name);
+        Obj c=((List<?>)api(200,"/assignments",token,null,null)).stream().map(qa.protocol.Json::object)
+            .filter(a->a.is("status","ASSIGNED") && a.is("role",role)).findFirst().orElseThrow();
+        String path="/assignments/"+c.str("assignment_id");
+        Obj bind=c.select("generation","input_sha256","result_key");
+        api(200,path+"/ack",token,bind,null);
+        Obj d=object(api(200,path+"/case",token,null,null));
+        ok(d.is("result_key",c.str("result_key")));
+        if (role.equals("REVIEWER") || role.equals("VALIDATOR")) ok(d.child("context").containsKey("summary_sha256"));
+        Obj v=bind.with("action",action,"payload",obj("value","BLUE"),"confirmed",true,"rationale","Read source","evidence",List.of(source));
+        return object(api(200,path+"/decisions",token,v,HumanTasks.uid()));
+    }
+    void roles() throws Exception {
+        Obj g=graph();
+        g.rows("nodes").getFirst().child("workspace").put("access","read");
+        start(g,rule("EXECUTOR"),rule("REVIEWER").with("reviewer_index",1));
+        call(404,DISCOVER,builder,query);
+        vote("arbiter","EXECUTOR","SUBMIT");
+        call(404,DISCOVER,reviewA,query);
+        ok(((List<?>)api(200,"/assignments",login("arbiter"),null,null)).size()==1);
+        vote("peer","REVIEWER","APPROVE");
+        ok(status().equals("active"));
+        approve(reviewB);
+        ok(status().equals("completed"));
+    }
+    void validator() throws Exception {
+        start(graph(),rule("EXECUTOR").with("mode","HYBRID"),rule("VALIDATOR"));
+        vote("arbiter","EXECUTOR","SUBMIT");
+        work("BLUE");
+        call(404,DISCOVER,reviewB,query);
+        vote("peer","VALIDATOR","VALID");
+        approve(reviewB);
+        approve(reviewA);
+        ok(status().equals("completed"));
+    }
+    void coordination() throws Exception {
+        start(graph(),rule("COORDINATOR"));
+        Obj a=claim(builder);
+        call(200,submitPath(a),builder,payload(a,base).with("status","NEED_DECISION"));
+        call(404,DISCOVER,coordinator,query);
+        vote("arbiter","COORDINATOR","ESCALATE");
+        Obj c=claim(coordinator);
+        ok(c.child("assignment").child("human_verdict").is("action","ESCALATE"));
+        call(200,submitPath(c),coordinator,obj("assignment_id",aid(c),"idempotency_key","block","action","BLOCK_EXTERNAL",
+            "parameters",obj("operator_action","Investigate","reason_code","MISSING_INPUT")));
+        ok(status().equals("blocked"));
+    }
+    void reconsider(boolean fresh) throws Exception {
+        byte[] other=SamplePdf.render("SECOND SYNTHETIC EXCERPT");
+        Obj doc=config.child("humans").child("cases").child("document-demo").child("document");
+        doc.put("materials",List.of(doc.rows("materials").getFirst(),
+            obj("material_id","second","media_type","application/pdf","pages",1,"sha256",sha(other))));
+        start(graph(),arbitration().with("budget",2));
+        work("BLUE");
+        reject(sha(pdf));
+        vote("arbiter","ARBITER","SUPPORT_B");
+        Obj attempt=claim(builder);
+        ok(attempt.child("assignment").child("arbitration").is("action","SUPPORT_B"));
+        String red=candidate(attempt.child("assignment").str("initial_head_commit"),"catalogue.txt","RED");
+        call(200,submitPath(attempt),builder,stage(attempt,red).with("result","The label is RED"));
+        reject(fresh?sha(other):sha(pdf));
+        if (fresh) {
+            vote("arbiter","ARBITER","ALTERNATIVE");
+            work("REVISED");
+            reject(sha(other));
+        }
+        ok(status().equals("blocked"));
+        authority.run(tx->{
+            var s=tx.state.child("sprints").child(sid);
+            ok(s.rows("blockers").getFirst().is("reason","HUMAN_RECONSIDERATION_DENIED"));
+            ok(Humans.state(tx).child("tasks").size()==(fresh?2:1));
+            return null;
+        });
+    }
+    void lifecycle() throws Exception {
+        dispute();
+        String token=login("arbiter"),admin=login("admin");
+        Obj old=card(token);
+        String url="/assignments/"+old.str("assignment_id");
+        Obj binding=old.select("generation","input_sha256","result_key");
+        api(200,url+"/ack",token,binding,null);
+        Obj next=object(api(200,"/admin"+url+"/reassign",admin,
+            obj("generation",1,"deadline",old.str("deadline"),"agent_id","peer"),null));
+        ok(next.is("supersedes",old.str("assignment_id")) && next.num("generation")==2);
+        api(410,url+"/case",token,null,null);
+        String peer=login("peer");
+        api(409,"/assignments/"+next.str("assignment_id")+"/ack",peer,binding,null);
+        authority.run(tx->{
+            var h=new Humans(tx);
+            h.disable("admin","peer");
+            ok(h.tasks.tasks.size()==3);
+            var active=h.tasks.tasks.records().stream().filter(HumanTasks::open).findFirst().orElseThrow();
+            ok(HumanTasks.owner(active).equals("arbiter"));
+            active.child("card").put("deadline",iso(tx.now-1));
+            h.tasks.tick();
+            ok(h.tasks.tasks.records().stream().noneMatch(t->HumanTasks.open(t) || t.containsKey("decision")));
+            return null;
+        });
+        api(401,"/me",peer,null,null);
+        ok(status().equals("blocked"));
+        Obj invite=obj("email","new@example.invalid","display_name","New","project_id",project,
+            "roles",List.of("ARBITER"),"qualifications",List.of("demo"));
+        api(403,"/admin/invitations",admin,invite.copy().with("project_id","9002"),null);
+        api(200,"/admin/invitations",admin,invite,null);
+        new HumanOutbox(authority,this).drain();
+        Obj sent=messages.stream().filter(m->m.is("kind","INVITATION")).findFirst().orElseThrow();
+        Obj form=credentials("new").with("invitation_code",sent.str("invitation_code"));
+        Obj session=object(api(200,"/auth/activate",null,form,null));
+        api(401,"/auth/activate",null,form,null);
+        Obj refresh=session.select("refresh_token");
+        api(200,"/auth/refresh",null,refresh,null);
+        api(401,"/auth/refresh",null,refresh,null);
+        api(401,"/me",session.str("access_token"),null,null);
+    }
+    void delivery() throws Exception {
+        dispute();
+        authority.run(tx->{
+            var h=new Humans(tx);
+            var task=h.tasks.tasks.records().getFirst();
+            h.devices.put("arbiter/web",obj("owner","arbiter","platform","WEB","push_token","fake"));
+            task.put("remind_at",tx.now-1);
+            var batch=HumanOutbox.claim(tx);
+            var reminder=batch.stream().filter(e->e.child("message").is("kind","REMINDER")).toList();
+            ok(reminder.size()==2);
+            for(Obj item:batch) {
+                var message=item.child("message");
+                ok(!message.containsKey("document") && !message.containsKey("instructions") && !message.containsKey("positions"));
+                HumanOutbox.settle(tx,item,message.is("channel","PUSH"));
+            }
+            ok(HumanOutbox.claim(tx).isEmpty());
+            for(Obj e:HumanOutbox.events(tx).records()) {
+                ok(e.is("channel","EMAIL"));
+                e.put("next",tx.now);
+            }
+            ok(HumanOutbox.claim(tx).stream().anyMatch(i->i.child("message").is("channel","EMAIL")));
+            return null;
+        });
+        vote("arbiter","ARBITER","INSUFFICIENT_DATA");
+        ok(status().equals("blocked"));
+        ok(authority.run(tx->HumanOutbox.events(tx).isEmpty()));
+    }
+    void parallelSubmission() throws Exception {
+        dispute();
+        String token=login("arbiter");
+        Obj c=card(token),bind=c.select("generation","input_sha256","result_key");
+        String path="/assignments/"+c.str("assignment_id");
+        api(200,path+"/ack",token,bind,null);
+        Obj v=bind.with("action","STOP","confirmed",true,"rationale","End","payload",obj(),"evidence",List.of());
+        String key=HumanTasks.uid();
+        try(var pool=Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<Object>> results=new ArrayList<>();
+            for(int i=0;i<6;i++)results.add(pool.submit(()->api(200,path+"/decisions",token,v,key)));
+            for(var item:results) ok(item.get().equals(results.getFirst().get()));
+        }
+        ok(((List<?>)api(200,path+"/history",token,null,null)).size()==3);
+        ok(status().equals("blocked"));
+    }
+    void restored() throws Exception {
+        dispute();
+        String token=login("arbiter");
+        var out=new java.io.ByteArrayOutputStream();
+        authority.run(tx->{tx.backup(out);return null;});
+        server.close();
+        authority=new Authority(tmp.resolve("restored"),config,true);
+        authority.run(tx->{tx.restore(new java.io.ByteArrayInputStream(out.toByteArray()));return null;});
+        server=new Server(policy,authority,0,this);
+        origin="http://127.0.0.1:"+server.port();
+        human="http://127.0.0.1:"+server.humans.port()+"/human/v1";
+        api(401,"/me",token,null,null);
+        vote("arbiter","ARBITER","SUPPORT_A");
+        resume();
+    }
+    void priorStage() throws Exception {
+        Obj g=graph();
+        g.list("nodes").add(node("initial","2865","build").with("workspace",obj("access","read")));
+        g.child("execution").put("start_node","initial");
+        g.rows("nodes").getFirst().put("activation_policy","any_parent");
+        start(g,arbitration());
+        Obj a=claim(extra);
+        // Use the managed input tree, with no writes to the first node.
+        bundle=http(root+"assignments/"+aid(a)+"/input-bundle",extra,null).body();
+        Obj completed=call(200,submitPath(a),extra,stage(a,base));
+        approve(reviewA);
+        approve(reviewB);
+        Obj first=work("BLUE");
+        firstKey=first.str("result_key"); firstHead=first.str("result_commit");
+        reject(sha(pdf));
+        vote("arbiter","ARBITER","SUPPORT_A");
+        resume();
+        authority.run(tx->{
+            var w=new Workflow(tx,tx.state.child("sprints").child(sid));
+            ok(w.receipts().child(completed.str("result_key")).is("approved",true));
+            ok(w.assignments().records().stream().filter(x->x.is("node_id","initial")).count()==1);
+            return null;
+        });
+    }
     static void checks() throws Exception {
+        try(var t=isolated()) { t.priorStage(); }
+        try(var t=isolated()) { t.restored(); }
         try(var t=new HumanCourse(null)) { t.roundtrip(); }
+        try(var t=isolated()) { t.roles(); }
+        try(var t=isolated()) { t.validator(); }
+        try(var t=isolated()) { t.coordination(); }
+        try(var t=isolated()) { t.reconsider(false); }
+        try(var t=isolated()) { t.reconsider(true); }
+        try(var t=isolated()) { t.lifecycle(); }
+        try(var t=isolated()) { t.delivery(); }
+        try(var t=isolated()) { t.parallelSubmission(); }
+        System.out.println("PASS human roles, binding, arbitration budget, new evidence, revocation, expiry, outbox and concurrent retries");
     }
     public static void main(String[] args) throws Exception {
         if(args.length==0) { checks(); System.out.println("PASS "+checks.get()); return; }

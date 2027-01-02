@@ -344,6 +344,7 @@ public final class Server implements AutoCloseable {
                 Server server=new Server(policy,authority,Math.toIntExact(config.num("port")));
                 Runtime.getRuntime().addShutdownHook(Thread.ofPlatform().unstarted(server::close));
                 System.out.println("Managed V3 on http://127.0.0.1:"+server.port());
+                if (server.humans!=null) System.out.println("Human API upstream "+server.humans.address());
             }
             case "backup" -> { try (var out=Files.newOutputStream(Path.of(args[3]),StandardOpenOption.CREATE_NEW)) {
                 authority.run(tx->{ tx.backup(out); return null; });

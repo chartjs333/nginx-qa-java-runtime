@@ -225,6 +225,11 @@ final class Authority {
                 h.child("invitations").clear();
                 h.child("devices").clear();
                 h.child("outbox").clear();
+                for (Obj task:h.child("tasks").records()) if (task.child("card").is("status","ASSIGNED")) {
+                    for (Object channel:task.child("rule").list("channels"))
+                        HumanOutbox.add(this,HumanTasks.owner(task),HumanTasks.id(task),(String)channel,
+                            "RESTORED",task.child("card").str("deadline"));
+                }
             }
             state.put("epoch",UUID.randomUUID().toString());
             for (Obj sprint : state.child("sprints").records()) {

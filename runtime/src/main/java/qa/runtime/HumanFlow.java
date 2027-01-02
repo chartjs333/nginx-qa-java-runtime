@@ -42,6 +42,10 @@ final class HumanFlow {
                 && r.get("blind") instanceof Boolean && Set.of("EMAIL","PUSH").containsAll(r.list("channels"))
                 && !r.list("channels").isEmpty() && new HashSet<>(r.list("channels")).size()==r.list("channels").size());
             if (role.equals("REVIEWER")) valid(r.num("reviewer_index")==1 || r.num("reviewer_index")==2);
+            if (role.equals("ARBITER") && !r.is("blind",true)) {
+                valid(n.child("agent").str("id").matches(ID)
+                    && graph.child("execution").rows("reviewers").stream().allMatch(v->v.str("id").matches(ID)));
+            }
             if (role.equals("ARBITER")) valid(mode.equals("HUMAN") && r.num("threshold")>=1
                 && r.num("threshold")<=graph.child("execution").num("max_rework_cycles")+1
                 && r.num("budget")>=1 && r.num("budget")<=10);
@@ -87,6 +91,12 @@ final class HumanFlow {
         if (count<r.num("threshold")) return false;
         String evidence=objection.str("evidence_sha256");
         String key=hash(id+"/"+evidence);
+        Obj template=w.tx().humanConfig().child("cases").child(r.str("case_id")).child("document");
+        check(template.rows("materials").stream().anyMatch(m->m.is("sha256",evidence)),422,"EVIDENCE_MISMATCH");
+        if (w.receipts().child(source.str("result_key")).str("summary").length()>2000 || body.str("feedback").length()>2000) {
+            w.block("HUMAN_POSITION_TOO_LONG",source.str("node_id"),List.of());
+            return true;
+        }
         if (row.num("used")>=r.num("budget") || row.child("evidence").containsKey(key)) {
             w.block("HUMAN_RECONSIDERATION_DENIED",source.str("node_id"),List.of());
             return true;
@@ -137,7 +147,7 @@ final class HumanFlow {
         Obj link=task.child("link"),a=w.assignments().child(link.str("managed_id"));
         String action=decision.str("action"),node=link.str("node_id"),role=task.child("card").str("role");
         String id=receipt.str("receipt_id");
-        Obj verdict=receipt.select("receipt_id","action","decision_sha256","result_key","input_sha256");
+        Obj verdict=receipt.select("receipt_id","action","decision_sha256","result_key","input_sha256","recorded_at");
         if (link.containsKey("objection")) verdict.put("objection",link.child("objection"));
         a.put("human_verdict",verdict);
         w.event("HUMAN_VERDICT_RECORDED",id);
@@ -161,8 +171,10 @@ final class HumanFlow {
             w.event("HUMAN_REWORK_AUTHORIZED",key);
             w.finish();
         } else if (role.equals("VALIDATOR")) {
+            Obj result=w.receipts().child(a.str("result_key"));
+            w.tx().read(result.str("artifact"));
             a.put("status","reviews_pending");
-            w.reviewers(w.receipts().child(a.str("result_key")));
+            w.reviewers(result);
             w.finish();
         } else if (role.equals("COORDINATOR") || task.child("rule").is("mode","HYBRID") && !action.equals("REWORK")) {
             a.with("status","active","feedback",feedback);

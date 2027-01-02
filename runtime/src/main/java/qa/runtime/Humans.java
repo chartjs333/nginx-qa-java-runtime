@@ -30,7 +30,8 @@ final class Humans {
     }
     void bootstrap(Obj cfg,String environment) {
         if (state.containsKey("environment")) {
-            check(state.is("environment",environment),409,"IDENTITY_ENVIRONMENT_MISMATCH");
+            check(state.is("environment",environment) && state.num("version")==1,409,"IDENTITY_ENVIRONMENT_MISMATCH");
+            check(members.child("admin").is("email",cfg.str("admin_email")),409,"REGISTRY_ADMIN_MISMATCH");
             return;
         }
         state.put("environment",environment);
@@ -124,6 +125,7 @@ final class Humans {
             default -> throw new Fault(403,"DENIED");
         };
         Obj s=authenticate(bearer);
+        if(op.equals("submitDecision")) check(!encode(body).contains(bearer),400,"CREDENTIAL_IN_DECISION");
         String id=s.str("agent"),device=s.str("device");
         Obj me=members.child(id),p=r.params();
         check(me.is("project_id",tx.state.str("project")) && (!r.admin() || me.is("admin",true)),403,"DENIED");

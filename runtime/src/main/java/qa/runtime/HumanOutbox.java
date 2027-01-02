@@ -35,7 +35,8 @@ record HumanOutbox(Authority authority,HumanGateway gateway) {
                 message.with("email",e.str("email"),"invitation_code",e.str("invitation_code"));
             } else {
                 Obj m=h.members.child(e.str("owner"));
-                if (!m.is("active",true) || !m.child("settings").list("channels").contains(e.str("channel"))) {
+                Obj t=h.tasks.task(e.str("assignment_id"));
+                if (!t.child("card").is("status","ASSIGNED") || !m.is("active",true) || !m.child("settings").list("channels").contains(e.str("channel"))) {
                     events(tx).remove(e.str("event_id"));continue;
                 }
                 message.put("link","/tasks/"+e.str("assignment_id"));

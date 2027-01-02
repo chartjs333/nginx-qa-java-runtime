@@ -110,7 +110,8 @@ record Intake(Policy policy, Authority.Tx tx) {
             s.put("initial_assignment_ids",List.copyOf(s.child("assignments").keySet()));
         }
         check(!sprint(sid).is("status","archived"),409,"ARCHIVED_SPRINT");
-        Obj response=obj("initial_assignment_ids",sprint(sid).list("initial_assignment_ids"),"sprint_id",sid,"status","active","phase","ACTIVATE","deduplicated",replay,
+        String status=!replay && sprint(sid).is("status","blocked")?"blocked":"active";
+        Obj response=obj("initial_assignment_ids",sprint(sid).list("initial_assignment_ids"),"sprint_id",sid,"status",status,"phase","ACTIVATE","deduplicated",replay,
                 "execution_mode",r.str("mode"),"identity",ident,"workspace_source_commit",r.str("source_commit"));
         r.with("status","activated","response",response.copy(),"sprint_id",sid);
         r.remove("graph");

@@ -1,5 +1,7 @@
 # nginx-qa-java-runtime
 
+[Человеческие агенты и арбитраж](docs/HumanAgents.md) · [OpenAPI](schemas/human-agent-v1.openapi.json) · [ТЗ](docs/HumanAgentRuntime-RU.md)
+
 Java-порт Managed Runtime V3 из [nginx-qa на e23e090](https://github.com/chartjs333/nginx-qa/tree/e23e090e38b9db7762732b3fec9bca88794a23e2). Координирует работу по Git, выдаёт задания по телефону, принимает точные результаты и ждёт решения двух рецензентов. Игра подключается отдельным клиентом.
 
 **Статус переноса**. Основной сценарий реализован и проверяется в [GitHub Actions](https://github.com/chartjs333/nginx-qa-java-runtime/actions/workflows/qualification.yml). Перед переносом существующей установки прочтите [границы совместимости](docs/MIGRATION.md). Хранилища разных реализаций несовместимы напрямую. Не подключайте этот сервер к рабочей базе старого Runtime.

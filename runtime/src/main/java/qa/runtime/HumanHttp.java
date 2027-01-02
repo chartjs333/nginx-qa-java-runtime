@@ -4,7 +4,6 @@ import com.sun.net.httpserver.*;
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
-import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
 import static qa.protocol.Json.*;
@@ -15,6 +14,7 @@ final class HumanHttp implements AutoCloseable {
     final HumanWire wire=new HumanWire();
     final ExecutorService pool=Executors.newVirtualThreadPerTaskExecutor();
     final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor();
+    final Semaphore requests=new Semaphore(48);
     final Authority authority;
     final HumanGateway gateway;
     final String allowedOrigin;
@@ -144,6 +144,7 @@ final class HumanHttp implements AutoCloseable {
     }
 
     private void handle(HttpExchange x) throws IOException {
+        boolean accepted=requests.tryAcquire();
         try (x) {
             var h=x.getRequestHeaders();
             x.getResponseHeaders().set("X-Human-Backend","Managed-V3");
@@ -151,6 +152,7 @@ final class HumanHttp implements AutoCloseable {
             int status;
             Object result;
             try {
+                check(accepted,429,"BUSY");
                 check(address().equals(header(h,"Host")),403,"LOCAL_ONLY");
                 String origin=header(h,"Origin");
                 check(origin==null || origin.equals(allowedOrigin==null?"http://"+address():allowedOrigin),403,"ORIGIN_DENIED");
@@ -183,6 +185,6 @@ final class HumanHttp implements AutoCloseable {
             if (status!=204) headers.set("Content-Type",pdf?"application/pdf":"application/json");
             x.sendResponseHeaders(status,status==204?-1:data.length);
             if (status!=204) x.getResponseBody().write(data);
-        }
+        } finally { if (accepted) requests.release(); }
     }
 }

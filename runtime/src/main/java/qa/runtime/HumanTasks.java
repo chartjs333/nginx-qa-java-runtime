@@ -66,31 +66,45 @@ final class HumanTasks {
             "deadline",iso(tx.now+1000*rule.num("deadline_seconds")));
         if (prior!=null) card.put("supersedes",prior);
         Obj context=details.child("context");
+        context.with("project",card.str("project_id"),"sprint",card.str("sprint_id"),
+            "node",card.str("node_id"),"role",card.str("role"),"case",card.str("case_id"));
         context.put("managed_assignment",link.str("managed_id"));
         context.put("occurrence",link.str("occurrence"));
         context.put("scope_revision",Long.toString(link.num("scope_revision")));
         Obj source=w.assignments().child(link.str("source"));
+        if (source.is("kind","coordinator")) {
+            context.with("reason",source.str("reason_code"),"failed_node",source.str("failed_node"));
+            source=w.assignments().child(source.str("failed_assignment_id"));
+        }
         if (source.containsKey("initial_head_commit")) context.put("input_commit",source.str("initial_head_commit"));
         if (source.containsKey("result_key") && w.receipts().containsKey(source.str("result_key"))) {
             Obj receipt=w.receipts().child(source.str("result_key"));
             context.with("result_commit",receipt.str("result_commit"),"artifact_sha256",receipt.str("artifact"));
+            if (receipt.containsKey("summary") && !link.containsKey("objection")) {
+                String text=receipt.str("summary");
+                context.put("summary_sha256",hash(text));
+                int index=0;
+                for (int i=0;i<text.length();) {
+                    int end=Math.min(text.length(),i+200);
+                    if (Character.isHighSurrogate(text.charAt(end-1))) end--;
+                    if (!text.substring(i,end).isBlank()) context.put("result_"+(++index),text.substring(i,end));
+                    i=end;
+                }
+            }
         }
         context.put("graph_revision",Long.toString(link.num("revision")));
         if (link.containsKey("objection")) {
             Obj ob=link.child("objection");
             context.with("objection_id",ob.str("id"),"evidence_sha256",ob.str("evidence_sha256"));
             check(details.rows("materials").stream().anyMatch(m->m.is("sha256",ob.str("evidence_sha256"))),409,"EVIDENCE_MISMATCH");
-            {
-                Obj reviewer=w.assignments().child(link.str("review_id"));
-                Obj result=w.receipts().child(link.str("result_key"));
-                Obj left=obj("label","A","argument",result.str("summary")),right=obj("label","B","argument",reviewer.str("feedback"));
-                if (!rule.is("blind",true)) {
-                    left.put("origin",a.str("agent_id"));
-                    right.put("origin",reviewer.str("reviewer_id"));
-                }
-                check(left.str("argument").length()<=2000 && right.str("argument").length()<=2000,422,"POSITION_TOO_LONG");
-                details.put("positions",List.of(left,right));
+            Obj reviewer=w.assignments().child(link.str("review_id"));
+            Obj result=w.receipts().child(link.str("result_key"));
+            Obj left=obj("label","A","argument",result.str("summary")),right=obj("label","B","argument",reviewer.str("feedback"));
+            if (!rule.is("blind",true)) {
+                left.put("origin",a.str("agent_id"));
+                right.put("origin",reviewer.str("reviewer_id"));
             }
+            details.put("positions",List.of(left,right));
         } else details.put("positions",List.of());
         details.with("assignment_id",id,"result_key",card.str("result_key"),"generation",generation);
         String input=digest(details);
@@ -197,8 +211,9 @@ final class HumanTasks {
             case "history": return t.list("events");
             case "receipt": check(t.containsKey("receipt"),404,"NO_RECEIPT"); return t.child("receipt");
         }
-        if (op.equals("submitDecision") && state.child("keys").containsKey(key)) {
-            check(state.child("keys").is(key,id(t)) && t.containsKey("receipt") &&
+        String dedup=hash(owner(t)+"/"+key);
+        if (op.equals("submitDecision") && state.child("keys").containsKey(dedup)) {
+            check(state.child("keys").is(dedup,id(t)) && t.containsKey("receipt") &&
                 t.child("receipt").is("decision_sha256",digest(body)),409,"IDEMPOTENCY_CONFLICT");
             return t.child("receipt");
         }
@@ -214,6 +229,9 @@ final class HumanTasks {
         }
         check(c.is("status","ACKED") && c.is("execution_authorized",true),409,"ACK_REQUIRED");
         Obj details=t.child("details");
+        Obj input=details.copy();
+        input.remove("input_sha256");
+        check(c.is("input_sha256",digest(input)) && details.is("input_sha256",c.str("input_sha256")),409,"INPUT_CHANGED");
         if (op.equals("readCase")) return details;
         if (op.equals("material")) {
             Obj file=details.rows("materials").stream().filter(m->params.is("material_id",m.str("material_id")))
@@ -233,7 +251,7 @@ final class HumanTasks {
         Obj receipt=c.select("assignment_id","result_key","generation","input_sha256","agent_id")
             .with("receipt_id",uid(),"recorded_at",iso(tx.now),"action",action,"idempotency_key",key,
                 "status","RECORDED","decision_sha256",digest(body));
-        state.child("keys").put(key,id(t));
+        state.child("keys").put(dedup,id(t));
         t.with("receipt",receipt,"decision",body);
         transition(t,"DECIDED");
         HumanFlow.resolve(w,t,body,receipt);
