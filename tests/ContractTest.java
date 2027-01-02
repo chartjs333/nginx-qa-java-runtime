@@ -768,6 +768,7 @@ public class ContractTest {
         try {
             if (System.getenv("QA_TEST_RESOLVER")!=null) { t.modelConflict(); return; }
             HumanCourse.checks();
+            StudyCourse.checks();
             t.gitConflict();
             t.course();
             transitionJournal();

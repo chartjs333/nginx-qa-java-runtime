@@ -33,7 +33,9 @@ final class HumanHttp implements AutoCloseable {
         }
         webRoot=test && cfg.containsKey("web_root")?Path.of(cfg.str("web_root")).toAbsolutePath():null;
         renderer=webRoot==null?null:webRoot.resolve("../../build/pdfjs/node_modules/pdfjs-dist/build").normalize();
-        for (Obj c:cfg.child("cases").records()) {
+        for (String id:cfg.child("cases").keySet()) {
+            Obj c=cfg.child("cases").child(id);
+            StudyForms.validate(id,c);
             Obj d=c.child("document").copy();
             wire.example("Case",d.with("assignment_id","check","generation",1L,"result_key","check","input_sha256",digest(d)));
             var seen=new HashSet<String>();
@@ -66,15 +68,24 @@ final class HumanHttp implements AutoCloseable {
     String address() { return "127.0.0.1:"+port(); }
     public void close() { timer.shutdownNow(); http.stop(0); pool.shutdownNow(); timer.close(); pool.close(); }
 
-    private Object dispatch(HumanWire.Route route,Obj body,String auth,String key) throws Exception {
+    private Object dispatch(HumanWire.Route route,Obj body,String auth,String key,boolean forms) throws Exception {
         String token=auth!=null && auth.startsWith("Bearer ")?auth.substring(7):"";
         if (Set.of("login","activate").contains(route.name())) gateway.authenticate(body);
         var result=authority.run(tx->{
             var h=new Humans(tx);
             h.tasks.tick();
+            h.tasks.forms=forms;
             Object value=h.dispatch(route,body,token,key);
             if (!(value instanceof HumanTasks.Document)) {
-                try { wire.response(route,value==null?204:200,value); }
+                try {
+                    Object base=value;
+                    if (route.name().equals("readCase") && object(value).containsKey("contract")) {
+                        Obj original=object(value).copy();
+                        original.remove("contract");
+                        base=original;
+                    }
+                    wire.response(route,value==null?204:200,base);
+                }
                 catch(Fault mismatch) { throw new IllegalStateException("Response contract mismatch"); }
             }
             return value;
@@ -86,6 +97,7 @@ final class HumanHttp implements AutoCloseable {
         authority.run(tx->{
             var h=new Humans(tx);
             h.tasks.tick();
+            h.tasks.forms=forms;
             check(doc.equals(h.dispatch(route,body,token,key)),409,"STALE_BINDING");
             return null;
         });
@@ -167,7 +179,7 @@ final class HumanHttp implements AutoCloseable {
                 Obj body=raw.length==0?null:object(parse(raw));
                 String key=header(h,"Idempotency-Key");
                 wire.request(route,body,key);
-                result=dispatch(route,body,header(h,"Authorization"),key);
+                result=dispatch(route,body,header(h,"Authorization"),key,"fields-1".equals(header(h,"X-Human-UI")));
                 status=result==null?204:200;
             } catch (Fault e) {
                 status=e.status;

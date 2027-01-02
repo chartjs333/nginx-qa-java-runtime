@@ -10,7 +10,7 @@ record Policy(Obj config) {
     Policy {
         check(config.str("project").matches("[0-9]{4}"),400,"INVALID_PROJECT");
         Set<String> credentials=new HashSet<>();
-        for (String key:List.of("operator_sha256","publisher_sha256","verifier_sha256","game_sha256","telegram_sha256"))
+        for (String key:List.of("study_sha256","operator_sha256","publisher_sha256","verifier_sha256","game_sha256","telegram_sha256"))
             if (config.containsKey(key)) unique(credentials,config.str(key));
         config.str("operator_sha256");
         for (String phone:config.child("roles").keySet()) {

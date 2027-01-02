@@ -154,6 +154,10 @@ public final class Server implements AutoCloseable {
         check(path.startsWith(prefix),404,"PROJECT_NOT_FOUND");
         String suffix=path.substring(prefix.length());
         String[] p=suffix.split("/",-1);
+        if (!post && p.length==4 && p[0].equals("sprints") && p[2].equals("study")) {
+            policy.authorize("study",bearer);
+            return StudyForms.outcome(tx,intake.sprint(p[1]),p[3]);
+        }
         if (post && suffix.equals("game/start")) {
             policy.authorize("game",bearer);
             body.only("repository_id","scenario","source_commit");

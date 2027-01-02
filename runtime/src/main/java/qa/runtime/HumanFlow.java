@@ -36,6 +36,8 @@ final class HumanFlow {
             Obj cases=config.child("humans").child("cases");
             check(cases.containsKey(r.str("case_id")) && cases.child(r.str("case_id")).is("repository",remote),
                 403,"HUMAN_CASE_NOT_AUTHORIZED");
+            if (cases.child(r.str("case_id")).containsKey("contract"))
+                valid(role.equals("ARBITER") && r.is("blind",true));
             valid(r.num("deadline_seconds")>=1 && r.num("deadline_seconds")<=31536000
                 && r.num("reminder_seconds")>=0 && r.num("reminder_seconds")<r.num("deadline_seconds")
                 && r.num("max_reassignments")>=0 && r.num("max_reassignments")<=10
@@ -156,7 +158,7 @@ final class HumanFlow {
             w.finish();
             return;
         }
-        Obj advice=decision.select("action","payload","rationale","evidence").with("receipt_id",id);
+        Obj advice=task.child("details").containsKey("contract") ? obj("receipt_id",id) : decision.select("action","payload","rationale","evidence").with("receipt_id",id);
         qa.git.Git.screen(encode(advice));
         String feedback=encode(advice);
         if (role.equals("ARBITER")) {

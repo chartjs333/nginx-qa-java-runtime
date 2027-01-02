@@ -11,7 +11,8 @@ import static qa.runtime.AgentProtocol.*;
 
 /** A synthetic gateway and machine actors. All assignments, HTTP and storage are managed by Server. */
 public final class HumanCourse extends ContractTest implements AutoCloseable,HumanGateway {
-    final byte[] pdf=SamplePdf.render();
+    byte[] pdf=SamplePdf.render();
+    boolean fields;
     final Obj source=obj("material_id","sample","page",1,"sha256",sha(pdf));
     final List<Obj> messages=new CopyOnWriteArrayList<>();
     String human,firstKey,firstHead;
@@ -58,7 +59,7 @@ public final class HumanCourse extends ContractTest implements AutoCloseable,Hum
     }
     Obj arbitration() { return rule("ARBITER").with("threshold",1,"budget",1); }
     void start(Obj graph,Obj... rules) throws Exception {
-        graph.child("execution").put("max_rework_cycles",0);
+        graph.child("execution").put("max_rework_cycles",rules.length==1 && rules[0].containsKey("threshold") ? rules[0].num("threshold")-1 : 0L);
         graph.put("human_policy",obj("version",1,"rules",List.of(rules)));
         source(graph);
         boot(true);
@@ -108,6 +109,7 @@ public final class HumanCourse extends ContractTest implements AutoCloseable,Hum
     }
     Object api(int expected,String path,String token,Obj body,String key) throws Exception {
         var req=HttpRequest.newBuilder(URI.create(human+path));
+        if(fields) req.header("X-Human-UI","fields-1");
         if(token!=null) req.header("Authorization","Bearer "+token);
         if(key!=null) req.header("Idempotency-Key",key);
         if(body!=null) req.header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofByteArray(bytes(body)));

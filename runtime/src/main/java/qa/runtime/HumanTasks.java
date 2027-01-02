@@ -8,6 +8,7 @@ import static qa.runtime.AgentProtocol.iso;
 /** Only Workflow can create a task. Admin routes can choose a person for a waiting task,
  * never invent a sprint or create a detached authority to write a decision. */
 final class HumanTasks {
+    boolean forms;
     final Authority.Tx tx;
     final Obj state,tasks,members;
     HumanTasks(Authority.Tx tx) {
@@ -104,7 +105,12 @@ final class HumanTasks {
                 left.put("origin",a.str("agent_id"));
                 right.put("origin",reviewer.str("reviewer_id"));
             }
-            details.put("positions",List.of(left,right));
+            if (template.containsKey("contract")) {
+                check(ob.is("id",rule.str("case_id")) && rule.is("role","ARBITER") && rule.is("blind",true)
+                    && template.child("document").rows("excerpts").stream().allMatch(e->
+                        e.child("source").is("sha256",ob.str("evidence_sha256"))),409,"WRONG_STUDY");
+                details.put("contract",template.child("contract").copy());
+            } else details.put("positions",List.of(left,right));
         } else details.put("positions",List.of());
         details.with("assignment_id",id,"result_key",card.str("result_key"),"generation",generation);
         String input=digest(details);
@@ -127,7 +133,9 @@ final class HumanTasks {
     void transition(Obj t,String status) {
         Obj card=t.child("card");
         boolean ok=status.equals("ACKED");
-        card.with("status",status,"execution_authorized",ok,"allowed_actions",ok?HumanFlow.ACTIONS.get(card.str("role")):List.of());
+        card.with("status",status,"execution_authorized",ok,"allowed_actions",!ok ? List.of() :
+            t.child("details").containsKey("contract") ? t.child("details").child("contract").list("requested_actions")
+                : HumanFlow.ACTIONS.get(card.str("role")));
         Obj event=card.select("assignment_id","generation").with("at",iso(tx.now),"event",status);
         if(t.containsKey("receipt")) event.put("receipt_id",t.child("receipt").str("receipt_id"));
         t.list("events").add(event);
@@ -211,6 +219,7 @@ final class HumanTasks {
             case "history": return t.list("events");
             case "receipt": check(t.containsKey("receipt"),404,"NO_RECEIPT"); return t.child("receipt");
         }
+        check(forms || !t.child("details").containsKey("contract"),409,"STUDY_CLIENT_REQUIRED");
         String dedup=hash(owner(t)+"/"+key);
         if (op.equals("submitDecision") && state.child("keys").containsKey(dedup)) {
             check(state.child("keys").is(dedup,id(t)) && t.containsKey("receipt") &&
@@ -243,6 +252,7 @@ final class HumanTasks {
         String action=body.str("action");
         check(body.is("confirmed",true) && c.list("allowed_actions").contains(action),422,"ACTION_NOT_ALLOWED");
         body.str("rationale");
+        if (details.containsKey("contract")) StudyForms.decision(t,body);
         if (Set.of("ALTERNATIVE","SUBMIT").contains(action)) body.child("payload").str("value");
         check(!body.list("evidence").isEmpty() || Set.of("STOP","REQUEST_REVIEW","INSUFFICIENT_DATA","ESCALATE").contains(action),
             422,"SOURCE_REQUIRED");
